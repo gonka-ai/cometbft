@@ -416,6 +416,13 @@ type RPCConfig struct {
 	// 0 means no limit.
 	MaxSearchPageBytes int64 `mapstructure:"max_search_page_bytes"`
 
+	// Maximum number of heavy calls (tx_search, block_search, block,
+	// block_by_hash, block_results, tx with prove=true) running at the same
+	// time, over HTTP, websocket and the in-process client together. A call
+	// that finds all slots taken waits briefly, then fails as busy.
+	// 0 means no limit.
+	MaxConcurrentHeavyRequests int `mapstructure:"max_concurrent_heavy_requests"`
+
 	// The path to a file containing certificate that is used to create the HTTPS server.
 	// Might be either absolute path or path related to CometBFT's config directory.
 	//
@@ -462,6 +469,8 @@ func DefaultRPCConfig() *RPCConfig {
 		MaxBodyBytes:        int64(1000000), // 1MB
 		MaxHeaderBytes:      1 << 20,        // same as the net/http default
 		MaxSearchPageBytes:  32 << 20,       // 32 MiB of raw blocks per search page
+
+		MaxConcurrentHeavyRequests: 8,
 
 		TLSCertFile: "",
 		TLSKeyFile:  "",
@@ -518,6 +527,9 @@ func (cfg *RPCConfig) ValidateBasic() error {
 	}
 	if cfg.MaxSearchPageBytes < 0 {
 		return errors.New("max_search_page_bytes can't be negative")
+	}
+	if cfg.MaxConcurrentHeavyRequests < 0 {
+		return errors.New("max_concurrent_heavy_requests can't be negative")
 	}
 	return nil
 }

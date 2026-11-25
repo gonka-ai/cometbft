@@ -74,3 +74,21 @@ func TestRPCMaxSearchPageBytes(t *testing.T) {
 	cfg.MaxSearchPageBytes = -1
 	require.ErrorContains(t, cfg.ValidateBasic(), "max_search_page_bytes")
 }
+
+func TestRPCMaxConcurrentHeavyRequests(t *testing.T) {
+	require.Equal(t, 8, config.DefaultRPCConfig().MaxConcurrentHeavyRequests)
+
+	toml := defaultConfigToml(t, nil)
+	require.Contains(t, toml, "max_concurrent_heavy_requests = 8")
+	require.Equal(t, 8, readConfigToml(t, toml).RPC.MaxConcurrentHeavyRequests)
+
+	old := withoutKeys(toml, "max_concurrent_heavy_requests", "max_search_page_bytes")
+	require.Equal(t, 8, readConfigToml(t, old).RPC.MaxConcurrentHeavyRequests)
+
+	custom := defaultConfigToml(t, func(c *config.Config) { c.RPC.MaxConcurrentHeavyRequests = 0 })
+	require.Equal(t, 0, readConfigToml(t, custom).RPC.MaxConcurrentHeavyRequests)
+
+	cfg := config.DefaultRPCConfig()
+	cfg.MaxConcurrentHeavyRequests = -1
+	require.ErrorContains(t, cfg.ValidateBasic(), "max_concurrent_heavy_requests")
+}

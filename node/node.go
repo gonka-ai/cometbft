@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -82,6 +83,10 @@ type Node struct {
 	indexerService    *txindex.IndexerService
 	prometheusSrv     *http.Server
 	pprofSrv          *http.Server
+
+	// shared by every RPC environment of this node (HTTP server, local client)
+	rpcHeavyRequestsOnce sync.Once
+	rpcHeavyRequests     *rpccore.HeavyRequestLimiter
 }
 
 // Option sets a parameter for the node.
@@ -680,11 +685,20 @@ func (n *Node) ConfigureRPC() (*rpccore.Environment, error) {
 		Logger: n.Logger.With("module", "rpc"),
 
 		Config: *n.config.RPC,
+
+		HeavyRequests: n.heavyRequestLimiter(),
 	}
 	if err := rpcCoreEnv.InitGenesisChunks(); err != nil {
 		return nil, err
 	}
 	return &rpcCoreEnv, nil
+}
+
+func (n *Node) heavyRequestLimiter() *rpccore.HeavyRequestLimiter {
+	n.rpcHeavyRequestsOnce.Do(func() {
+		n.rpcHeavyRequests = rpccore.NewHeavyRequestLimiter(n.config.RPC.MaxConcurrentHeavyRequests)
+	})
+	return n.rpcHeavyRequests
 }
 
 func (n *Node) startRPC() ([]net.Listener, error) {

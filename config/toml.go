@@ -258,6 +258,12 @@ max_header_bytes = {{ .RPC.MaxHeaderBytes }}
 # block is always served. 0 means no limit.
 max_search_page_bytes = {{ .RPC.MaxSearchPageBytes }}
 
+# Maximum number of heavy calls (tx_search, block_search, block,
+# block_by_hash, block_results, tx with prove=true) running at the same time,
+# over HTTP, websocket and the in-process client together. A call that finds
+# all slots taken waits briefly, then fails as busy. 0 means no limit.
+max_concurrent_heavy_requests = {{ .RPC.MaxConcurrentHeavyRequests }}
+
 # The path to a file containing certificate that is used to create the HTTPS server.
 # Might be either absolute path or path related to CometBFT's config directory.
 # If the certificate is signed by a certificate authority,

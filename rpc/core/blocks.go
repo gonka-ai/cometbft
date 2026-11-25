@@ -121,7 +121,13 @@ func (env *Environment) HeaderByHash(_ *rpctypes.Context, hash bytes.HexBytes) (
 // Block gets block at a given height.
 // If no height is provided, it will fetch the latest block.
 // More: https://docs.cometbft.com/v0.38.x/rpc/#/Info/block
-func (env *Environment) Block(_ *rpctypes.Context, heightPtr *int64) (*ctypes.ResultBlock, error) {
+func (env *Environment) Block(ctx *rpctypes.Context, heightPtr *int64) (*ctypes.ResultBlock, error) {
+	release, err := env.HeavyRequests.acquire(ctx.Context())
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
 	height, err := env.getHeight(env.BlockStore.Height(), heightPtr)
 	if err != nil {
 		return nil, err
@@ -137,7 +143,13 @@ func (env *Environment) Block(_ *rpctypes.Context, heightPtr *int64) (*ctypes.Re
 
 // BlockByHash gets block by hash.
 // More: https://docs.cometbft.com/v0.38.x/rpc/#/Info/block_by_hash
-func (env *Environment) BlockByHash(_ *rpctypes.Context, hash []byte) (*ctypes.ResultBlock, error) {
+func (env *Environment) BlockByHash(ctx *rpctypes.Context, hash []byte) (*ctypes.ResultBlock, error) {
+	release, err := env.HeavyRequests.acquire(ctx.Context())
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
 	block := env.BlockStore.LoadBlockByHash(hash)
 	if block == nil {
 		return &ctypes.ResultBlock{BlockID: types.BlockID{}, Block: nil}, nil
@@ -181,7 +193,13 @@ func (env *Environment) Commit(_ *rpctypes.Context, heightPtr *int64) (*ctypes.R
 // Thus response.results.deliver_tx[5] is the results of executing
 // getBlock(h).Txs[5]
 // More: https://docs.cometbft.com/v0.38.x/rpc/#/Info/block_results
-func (env *Environment) BlockResults(_ *rpctypes.Context, heightPtr *int64) (*ctypes.ResultBlockResults, error) {
+func (env *Environment) BlockResults(ctx *rpctypes.Context, heightPtr *int64) (*ctypes.ResultBlockResults, error) {
+	release, err := env.HeavyRequests.acquire(ctx.Context())
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
 	height, err := env.getHeight(env.BlockStore.Height(), heightPtr)
 	if err != nil {
 		return nil, err
@@ -222,6 +240,12 @@ func (env *Environment) BlockSearch(
 	if err != nil {
 		return nil, err
 	}
+
+	release, err := env.HeavyRequests.acquire(ctx.Context())
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 
 	results, err := env.BlockIndexer.Search(ctx.Context(), q)
 	if err != nil {
