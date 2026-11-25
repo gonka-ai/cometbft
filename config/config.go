@@ -423,6 +423,12 @@ type RPCConfig struct {
 	// 0 means no limit.
 	MaxConcurrentHeavyRequests int `mapstructure:"max_concurrent_heavy_requests"`
 
+	// Maximum number of index entries one condition of a tx_search query may
+	// match. Results are paged before they are decoded; a query over the
+	// limit fails with "narrow the query" instead of using unbounded memory.
+	// 0 means no limit.
+	MaxTxSearchMatches int `mapstructure:"max_tx_search_matches"`
+
 	// The path to a file containing certificate that is used to create the HTTPS server.
 	// Might be either absolute path or path related to CometBFT's config directory.
 	//
@@ -471,6 +477,7 @@ func DefaultRPCConfig() *RPCConfig {
 		MaxSearchPageBytes:  32 << 20,       // 32 MiB of raw blocks per search page
 
 		MaxConcurrentHeavyRequests: 8,
+		MaxTxSearchMatches:         100000,
 
 		TLSCertFile: "",
 		TLSKeyFile:  "",
@@ -530,6 +537,9 @@ func (cfg *RPCConfig) ValidateBasic() error {
 	}
 	if cfg.MaxConcurrentHeavyRequests < 0 {
 		return errors.New("max_concurrent_heavy_requests can't be negative")
+	}
+	if cfg.MaxTxSearchMatches < 0 {
+		return errors.New("max_tx_search_matches can't be negative")
 	}
 	return nil
 }

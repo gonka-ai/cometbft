@@ -3,9 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
-	"sort"
 
-	cmtmath "github.com/cometbft/cometbft/libs/math"
 	cmtquery "github.com/cometbft/cometbft/libs/pubsub/query"
 	ctypes "github.com/cometbft/cometbft/rpc/core/types"
 	rpctypes "github.com/cometbft/cometbft/rpc/jsonrpc/types"
@@ -86,46 +84,15 @@ func (env *Environment) TxSearch(
 	}
 	defer release()
 
-	results, err := env.TxIndexer.Search(ctx.Context(), q)
+	results, totalCount, err := env.searchTxPage(ctx.Context(), q, orderBy, pagePtr, perPagePtr)
 	if err != nil {
 		return nil, err
 	}
-
-	// sort results (must be done before pagination)
-	switch orderBy {
-	case "desc":
-		sort.Slice(results, func(i, j int) bool {
-			if results[i].Height == results[j].Height {
-				return results[i].Index > results[j].Index
-			}
-			return results[i].Height > results[j].Height
-		})
-	case "asc", "":
-		sort.Slice(results, func(i, j int) bool {
-			if results[i].Height == results[j].Height {
-				return results[i].Index < results[j].Index
-			}
-			return results[i].Height < results[j].Height
-		})
-	default:
-		return nil, errors.New("expected order_by to be either `asc` or `desc` or empty")
-	}
-
-	// paginate results
-	totalCount := len(results)
-	perPage := env.validatePerPage(perPagePtr)
-
-	page, err := validatePage(pagePtr, perPage, totalCount)
-	if err != nil {
-		return nil, err
-	}
-
-	skipCount := validateSkipCount(page, perPage)
-	pageSize := cmtmath.MinInt(perPage, totalCount-skipCount)
+	pageSize := len(results)
 
 	if prove {
 		heights := make([]int64, 0, pageSize)
-		for _, r := range results[skipCount : skipCount+pageSize] {
+		for _, r := range results {
 			heights = append(heights, r.Height)
 		}
 		if err := env.checkSearchPageBytes(heights); err != nil {
@@ -134,11 +101,10 @@ func (env *Environment) TxSearch(
 	}
 
 	apiResults := make([]*ctypes.ResultTx, 0, pageSize)
-	for i := skipCount; i < skipCount+pageSize; i++ {
+	for _, r := range results {
 		if err := ctx.Context().Err(); err != nil {
 			return nil, err
 		}
-		r := results[i]
 
 		var proof types.TxProof
 		if prove {

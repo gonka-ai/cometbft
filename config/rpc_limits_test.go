@@ -92,3 +92,16 @@ func TestRPCMaxConcurrentHeavyRequests(t *testing.T) {
 	cfg.MaxConcurrentHeavyRequests = -1
 	require.ErrorContains(t, cfg.ValidateBasic(), "max_concurrent_heavy_requests")
 }
+
+func TestRPCMaxTxSearchMatches(t *testing.T) {
+	require.Equal(t, 100000, config.DefaultRPCConfig().MaxTxSearchMatches)
+
+	toml := defaultConfigToml(t, nil)
+	require.Contains(t, toml, "max_tx_search_matches = 100000")
+	require.Equal(t, 100000, readConfigToml(t, withoutKeys(toml, "max_tx_search_matches")).RPC.MaxTxSearchMatches)
+	require.Equal(t, 0, readConfigToml(t, defaultConfigToml(t, func(c *config.Config) { c.RPC.MaxTxSearchMatches = 0 })).RPC.MaxTxSearchMatches)
+
+	cfg := config.DefaultRPCConfig()
+	cfg.MaxTxSearchMatches = -1
+	require.ErrorContains(t, cfg.ValidateBasic(), "max_tx_search_matches")
+}

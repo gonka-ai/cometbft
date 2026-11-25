@@ -264,6 +264,11 @@ max_search_page_bytes = {{ .RPC.MaxSearchPageBytes }}
 # all slots taken waits briefly, then fails as busy. 0 means no limit.
 max_concurrent_heavy_requests = {{ .RPC.MaxConcurrentHeavyRequests }}
 
+# Maximum number of index entries one condition of a tx_search query may match.
+# Results are paged before they are decoded; a query over the limit fails with
+# "narrow the query" (e.g. add tx.height bounds). 0 means no limit.
+max_tx_search_matches = {{ .RPC.MaxTxSearchMatches }}
+
 # The path to a file containing certificate that is used to create the HTTPS server.
 # Might be either absolute path or path related to CometBFT's config directory.
 # If the certificate is signed by a certificate authority,
