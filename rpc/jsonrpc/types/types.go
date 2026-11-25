@@ -266,7 +266,10 @@ type WSRPCConnection interface {
 // - JSONReq is non-nil when JSONRPC is called over websocket or HTTP.
 // - WSConn is non-nil when we're connected via a websocket.
 // - HTTPReq is non-nil when URI or JSONRPC is called over HTTP.
+// - Ctx is non-nil when an in-process caller (the local client) passes its own context.
 type Context struct {
+	// request context of an in-process caller; takes precedence over HTTPReq and WSConn
+	Ctx context.Context
 	// json-rpc request
 	JSONReq *RPCRequest
 	// websocket connection
@@ -303,7 +306,14 @@ func (ctx *Context) RemoteAddr() string {
 // WS:
 //
 //	The context is canceled when the client's connections closes.
+//
+// In-process (Ctx set):
+//
+//	The caller's context.
 func (ctx *Context) Context() context.Context {
+	if ctx.Ctx != nil {
+		return ctx.Ctx
+	}
 	if ctx.HTTPReq != nil {
 		return ctx.HTTPReq.Context()
 	} else if ctx.WSConn != nil {

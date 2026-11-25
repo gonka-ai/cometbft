@@ -207,14 +207,11 @@ func (txi *TxIndex) indexEvents(result *abci.TxResult, hash []byte, store dbm.Ba
 // performing a full scan. Results from querying indexes are then intersected
 // and returned to the caller, in no particular order.
 //
-// Search will exit early and return any result fetched so far,
-// when a message is received on the context chan.
+// Search stops early and returns ctx.Err() when the context is done, so a
+// cancelled caller never gets a silently truncated result.
 func (txi *TxIndex) Search(ctx context.Context, q *query.Query) ([]*abci.TxResult, error) {
-	select {
-	case <-ctx.Done():
-		return make([]*abci.TxResult, 0), nil
-
-	default:
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	var hashesInitialized bool
@@ -325,6 +322,11 @@ RESULTS_LOOP:
 			break RESULTS_LOOP
 		default:
 		}
+	}
+
+	// match/matchRange also stop on ctx.Done and return what they had.
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	return results, nil

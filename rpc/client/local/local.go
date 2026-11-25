@@ -60,17 +60,26 @@ func New(node *nm.Node) *Local {
 
 var _ rpcclient.Client = (*Local)(nil)
 
+// rpcCtx carries the caller's context into the RPC environment, so a
+// cancelled or expired caller stops the work it started (searches, block loads).
+func (c *Local) rpcCtx(ctx context.Context) *rpctypes.Context {
+	if ctx == nil {
+		return c.ctx
+	}
+	return &rpctypes.Context{Ctx: ctx}
+}
+
 // SetLogger allows to set a logger on the client.
 func (c *Local) SetLogger(l log.Logger) {
 	c.Logger = l
 }
 
-func (c *Local) Status(context.Context) (*ctypes.ResultStatus, error) {
-	return c.env.Status(c.ctx)
+func (c *Local) Status(ctx context.Context) (*ctypes.ResultStatus, error) {
+	return c.env.Status(c.rpcCtx(ctx))
 }
 
-func (c *Local) ABCIInfo(context.Context) (*ctypes.ResultABCIInfo, error) {
-	return c.env.ABCIInfo(c.ctx)
+func (c *Local) ABCIInfo(ctx context.Context) (*ctypes.ResultABCIInfo, error) {
+	return c.env.ABCIInfo(c.rpcCtx(ctx))
 }
 
 func (c *Local) ABCIQuery(ctx context.Context, path string, data bytes.HexBytes) (*ctypes.ResultABCIQuery, error) {
@@ -78,138 +87,138 @@ func (c *Local) ABCIQuery(ctx context.Context, path string, data bytes.HexBytes)
 }
 
 func (c *Local) ABCIQueryWithOptions(
-	_ context.Context,
+	ctx context.Context,
 	path string,
 	data bytes.HexBytes,
 	opts rpcclient.ABCIQueryOptions,
 ) (*ctypes.ResultABCIQuery, error) {
-	return c.env.ABCIQuery(c.ctx, path, data, opts.Height, opts.Prove)
+	return c.env.ABCIQuery(c.rpcCtx(ctx), path, data, opts.Height, opts.Prove)
 }
 
-func (c *Local) BroadcastTxCommit(_ context.Context, tx types.Tx) (*ctypes.ResultBroadcastTxCommit, error) {
-	return c.env.BroadcastTxCommit(c.ctx, tx)
+func (c *Local) BroadcastTxCommit(ctx context.Context, tx types.Tx) (*ctypes.ResultBroadcastTxCommit, error) {
+	return c.env.BroadcastTxCommit(c.rpcCtx(ctx), tx)
 }
 
-func (c *Local) BroadcastTxAsync(_ context.Context, tx types.Tx) (*ctypes.ResultBroadcastTx, error) {
-	return c.env.BroadcastTxAsync(c.ctx, tx)
+func (c *Local) BroadcastTxAsync(ctx context.Context, tx types.Tx) (*ctypes.ResultBroadcastTx, error) {
+	return c.env.BroadcastTxAsync(c.rpcCtx(ctx), tx)
 }
 
-func (c *Local) BroadcastTxSync(_ context.Context, tx types.Tx) (*ctypes.ResultBroadcastTx, error) {
-	return c.env.BroadcastTxSync(c.ctx, tx)
+func (c *Local) BroadcastTxSync(ctx context.Context, tx types.Tx) (*ctypes.ResultBroadcastTx, error) {
+	return c.env.BroadcastTxSync(c.rpcCtx(ctx), tx)
 }
 
-func (c *Local) UnconfirmedTxs(_ context.Context, limit *int) (*ctypes.ResultUnconfirmedTxs, error) {
-	return c.env.UnconfirmedTxs(c.ctx, limit)
+func (c *Local) UnconfirmedTxs(ctx context.Context, limit *int) (*ctypes.ResultUnconfirmedTxs, error) {
+	return c.env.UnconfirmedTxs(c.rpcCtx(ctx), limit)
 }
 
-func (c *Local) NumUnconfirmedTxs(context.Context) (*ctypes.ResultUnconfirmedTxs, error) {
-	return c.env.NumUnconfirmedTxs(c.ctx)
+func (c *Local) NumUnconfirmedTxs(ctx context.Context) (*ctypes.ResultUnconfirmedTxs, error) {
+	return c.env.NumUnconfirmedTxs(c.rpcCtx(ctx))
 }
 
-func (c *Local) CheckTx(_ context.Context, tx types.Tx) (*ctypes.ResultCheckTx, error) {
-	return c.env.CheckTx(c.ctx, tx)
+func (c *Local) CheckTx(ctx context.Context, tx types.Tx) (*ctypes.ResultCheckTx, error) {
+	return c.env.CheckTx(c.rpcCtx(ctx), tx)
 }
 
-func (c *Local) NetInfo(context.Context) (*ctypes.ResultNetInfo, error) {
-	return c.env.NetInfo(c.ctx)
+func (c *Local) NetInfo(ctx context.Context) (*ctypes.ResultNetInfo, error) {
+	return c.env.NetInfo(c.rpcCtx(ctx))
 }
 
-func (c *Local) DumpConsensusState(context.Context) (*ctypes.ResultDumpConsensusState, error) {
-	return c.env.DumpConsensusState(c.ctx)
+func (c *Local) DumpConsensusState(ctx context.Context) (*ctypes.ResultDumpConsensusState, error) {
+	return c.env.DumpConsensusState(c.rpcCtx(ctx))
 }
 
-func (c *Local) ConsensusState(context.Context) (*ctypes.ResultConsensusState, error) {
-	return c.env.GetConsensusState(c.ctx)
+func (c *Local) ConsensusState(ctx context.Context) (*ctypes.ResultConsensusState, error) {
+	return c.env.GetConsensusState(c.rpcCtx(ctx))
 }
 
-func (c *Local) ConsensusParams(_ context.Context, height *int64) (*ctypes.ResultConsensusParams, error) {
-	return c.env.ConsensusParams(c.ctx, height)
+func (c *Local) ConsensusParams(ctx context.Context, height *int64) (*ctypes.ResultConsensusParams, error) {
+	return c.env.ConsensusParams(c.rpcCtx(ctx), height)
 }
 
-func (c *Local) Health(context.Context) (*ctypes.ResultHealth, error) {
-	return c.env.Health(c.ctx)
+func (c *Local) Health(ctx context.Context) (*ctypes.ResultHealth, error) {
+	return c.env.Health(c.rpcCtx(ctx))
 }
 
-func (c *Local) DialSeeds(_ context.Context, seeds []string) (*ctypes.ResultDialSeeds, error) {
-	return c.env.UnsafeDialSeeds(c.ctx, seeds)
+func (c *Local) DialSeeds(ctx context.Context, seeds []string) (*ctypes.ResultDialSeeds, error) {
+	return c.env.UnsafeDialSeeds(c.rpcCtx(ctx), seeds)
 }
 
 func (c *Local) DialPeers(
-	_ context.Context,
+	ctx context.Context,
 	peers []string,
 	persistent,
 	unconditional,
 	private bool,
 ) (*ctypes.ResultDialPeers, error) {
-	return c.env.UnsafeDialPeers(c.ctx, peers, persistent, unconditional, private)
+	return c.env.UnsafeDialPeers(c.rpcCtx(ctx), peers, persistent, unconditional, private)
 }
 
-func (c *Local) BlockchainInfo(_ context.Context, minHeight, maxHeight int64) (*ctypes.ResultBlockchainInfo, error) {
-	return c.env.BlockchainInfo(c.ctx, minHeight, maxHeight)
+func (c *Local) BlockchainInfo(ctx context.Context, minHeight, maxHeight int64) (*ctypes.ResultBlockchainInfo, error) {
+	return c.env.BlockchainInfo(c.rpcCtx(ctx), minHeight, maxHeight)
 }
 
-func (c *Local) Genesis(context.Context) (*ctypes.ResultGenesis, error) {
-	return c.env.Genesis(c.ctx)
+func (c *Local) Genesis(ctx context.Context) (*ctypes.ResultGenesis, error) {
+	return c.env.Genesis(c.rpcCtx(ctx))
 }
 
-func (c *Local) GenesisChunked(_ context.Context, id uint) (*ctypes.ResultGenesisChunk, error) {
-	return c.env.GenesisChunked(c.ctx, id)
+func (c *Local) GenesisChunked(ctx context.Context, id uint) (*ctypes.ResultGenesisChunk, error) {
+	return c.env.GenesisChunked(c.rpcCtx(ctx), id)
 }
 
-func (c *Local) Block(_ context.Context, height *int64) (*ctypes.ResultBlock, error) {
-	return c.env.Block(c.ctx, height)
+func (c *Local) Block(ctx context.Context, height *int64) (*ctypes.ResultBlock, error) {
+	return c.env.Block(c.rpcCtx(ctx), height)
 }
 
-func (c *Local) BlockByHash(_ context.Context, hash []byte) (*ctypes.ResultBlock, error) {
-	return c.env.BlockByHash(c.ctx, hash)
+func (c *Local) BlockByHash(ctx context.Context, hash []byte) (*ctypes.ResultBlock, error) {
+	return c.env.BlockByHash(c.rpcCtx(ctx), hash)
 }
 
-func (c *Local) BlockResults(_ context.Context, height *int64) (*ctypes.ResultBlockResults, error) {
-	return c.env.BlockResults(c.ctx, height)
+func (c *Local) BlockResults(ctx context.Context, height *int64) (*ctypes.ResultBlockResults, error) {
+	return c.env.BlockResults(c.rpcCtx(ctx), height)
 }
 
-func (c *Local) Header(_ context.Context, height *int64) (*ctypes.ResultHeader, error) {
-	return c.env.Header(c.ctx, height)
+func (c *Local) Header(ctx context.Context, height *int64) (*ctypes.ResultHeader, error) {
+	return c.env.Header(c.rpcCtx(ctx), height)
 }
 
-func (c *Local) HeaderByHash(_ context.Context, hash bytes.HexBytes) (*ctypes.ResultHeader, error) {
-	return c.env.HeaderByHash(c.ctx, hash)
+func (c *Local) HeaderByHash(ctx context.Context, hash bytes.HexBytes) (*ctypes.ResultHeader, error) {
+	return c.env.HeaderByHash(c.rpcCtx(ctx), hash)
 }
 
-func (c *Local) Commit(_ context.Context, height *int64) (*ctypes.ResultCommit, error) {
-	return c.env.Commit(c.ctx, height)
+func (c *Local) Commit(ctx context.Context, height *int64) (*ctypes.ResultCommit, error) {
+	return c.env.Commit(c.rpcCtx(ctx), height)
 }
 
-func (c *Local) Validators(_ context.Context, height *int64, page, perPage *int) (*ctypes.ResultValidators, error) {
-	return c.env.Validators(c.ctx, height, page, perPage)
+func (c *Local) Validators(ctx context.Context, height *int64, page, perPage *int) (*ctypes.ResultValidators, error) {
+	return c.env.Validators(c.rpcCtx(ctx), height, page, perPage)
 }
 
-func (c *Local) Tx(_ context.Context, hash []byte, prove bool) (*ctypes.ResultTx, error) {
-	return c.env.Tx(c.ctx, hash, prove)
+func (c *Local) Tx(ctx context.Context, hash []byte, prove bool) (*ctypes.ResultTx, error) {
+	return c.env.Tx(c.rpcCtx(ctx), hash, prove)
 }
 
 func (c *Local) TxSearch(
-	_ context.Context,
+	ctx context.Context,
 	query string,
 	prove bool,
 	page,
 	perPage *int,
 	orderBy string,
 ) (*ctypes.ResultTxSearch, error) {
-	return c.env.TxSearch(c.ctx, query, prove, page, perPage, orderBy)
+	return c.env.TxSearch(c.rpcCtx(ctx), query, prove, page, perPage, orderBy)
 }
 
 func (c *Local) BlockSearch(
-	_ context.Context,
+	ctx context.Context,
 	query string,
 	page, perPage *int,
 	orderBy string,
 ) (*ctypes.ResultBlockSearch, error) {
-	return c.env.BlockSearch(c.ctx, query, page, perPage, orderBy)
+	return c.env.BlockSearch(c.rpcCtx(ctx), query, page, perPage, orderBy)
 }
 
-func (c *Local) BroadcastEvidence(_ context.Context, ev types.Evidence) (*ctypes.ResultBroadcastEvidence, error) {
-	return c.env.BroadcastEvidence(c.ctx, ev)
+func (c *Local) BroadcastEvidence(ctx context.Context, ev types.Evidence) (*ctypes.ResultBroadcastEvidence, error) {
+	return c.env.BroadcastEvidence(c.rpcCtx(ctx), ev)
 }
 
 func (c *Local) Subscribe(

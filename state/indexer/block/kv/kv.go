@@ -91,13 +91,13 @@ func (idx *BlockerIndexer) Index(bh types.EventDataNewBlockEvents) error {
 // one or more block heights. In the case of height queries, i.e. block.height=H,
 // if the height is indexed, that height alone will be returned. An error and
 // nil slice is returned. Otherwise, a non-nil slice and nil error is returned.
+//
+// Search stops early and returns ctx.Err() when the context is done, so a
+// cancelled caller never gets a silently truncated result.
 func (idx *BlockerIndexer) Search(ctx context.Context, q *query.Query) ([]int64, error) {
 	results := make([]int64, 0)
-	select {
-	case <-ctx.Done():
-		return results, nil
-
-	default:
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	conditions := q.Syntax()
@@ -243,6 +243,11 @@ FOR_LOOP:
 
 		default:
 		}
+	}
+
+	// match/matchRange also stop on ctx.Done and return what they had.
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	sort.Slice(results, func(i, j int) bool { return results[i] < results[j] })

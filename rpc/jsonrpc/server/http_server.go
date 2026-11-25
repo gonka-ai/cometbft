@@ -4,6 +4,7 @@ package server
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -288,6 +289,15 @@ func Listen(addr string, maxOpenConnections int) (listener net.Listener, err err
 // configured maximum request body bytes limit.
 func PreChecksHandler(next http.Handler, config *Config) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A response finished after WriteTimeout is dropped by net/http anyway,
+		// so stop the work at that point. Websocket connections are long-lived
+		// and use their own per-connection context.
+		if config.WriteTimeout > 0 && !isWebsocketUpgrade(r) {
+			ctx, cancel := context.WithTimeout(r.Context(), config.WriteTimeout)
+			defer cancel()
+			r = r.WithContext(ctx)
+		}
+
 		// ensure that the current request body bytes is not greater than the configured maximum request body bytes
 		r.Body = http.MaxBytesReader(w, r.Body, config.MaxBodyBytes)
 
@@ -326,4 +336,8 @@ func PreChecksHandler(next http.Handler, config *Config) http.Handler {
 		// next handler
 		next.ServeHTTP(w, r)
 	})
+}
+
+func isWebsocketUpgrade(r *http.Request) bool {
+	return strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
 }

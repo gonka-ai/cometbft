@@ -111,6 +111,9 @@ func (env *Environment) TxSearch(
 
 	apiResults := make([]*ctypes.ResultTx, 0, pageSize)
 	for i := skipCount; i < skipCount+pageSize; i++ {
+		if err := ctx.Context().Err(); err != nil {
+			return nil, err
+		}
 		r := results[i]
 
 		var proof types.TxProof

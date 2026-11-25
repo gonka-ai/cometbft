@@ -344,7 +344,7 @@ func TestTxSearchWithCancelation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	results, err := indexer.Search(ctx, query.MustCompile(`account.number = 1`))
-	assert.NoError(t, err)
+	assert.ErrorIs(t, err, context.Canceled)
 	assert.Empty(t, results)
 }
 
