@@ -1,0 +1,76 @@
+package config_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/spf13/viper"
+	"github.com/stretchr/testify/require"
+
+	"github.com/cometbft/cometbft/config"
+)
+
+// readConfigToml loads config.toml the way the node does: defaults first,
+// then the file on top.
+func readConfigToml(t *testing.T, toml string) *config.Config {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(file, []byte(toml), 0o600))
+	v := viper.New()
+	v.SetConfigFile(file)
+	require.NoError(t, v.ReadInConfig())
+	conf := config.DefaultConfig()
+	require.NoError(t, v.Unmarshal(conf))
+	return conf
+}
+
+func defaultConfigToml(t *testing.T, edit func(*config.Config)) string {
+	t.Helper()
+	conf := config.DefaultConfig()
+	if edit != nil {
+		edit(conf)
+	}
+	file := filepath.Join(t.TempDir(), "config.toml")
+	config.WriteConfigFile(file, conf)
+	bz, err := os.ReadFile(file)
+	require.NoError(t, err)
+	return string(bz)
+}
+
+func withoutKeys(toml string, keys ...string) string {
+	var kept []string
+	for _, line := range strings.Split(toml, "\n") {
+		drop := false
+		for _, k := range keys {
+			if strings.HasPrefix(line, k+" =") {
+				drop = true
+			}
+		}
+		if !drop {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "\n")
+}
+
+func TestRPCMaxSearchPageBytes(t *testing.T) {
+	require.Equal(t, int64(32<<20), config.DefaultRPCConfig().MaxSearchPageBytes)
+
+	toml := defaultConfigToml(t, nil)
+	require.Contains(t, toml, "max_search_page_bytes = 33554432")
+	require.Equal(t, int64(32<<20), readConfigToml(t, toml).RPC.MaxSearchPageBytes)
+
+	// A config.toml written by an older binary keeps the default.
+	old := withoutKeys(toml, "max_search_page_bytes")
+	require.NotContains(t, old, "max_search_page_bytes")
+	require.Equal(t, int64(32<<20), readConfigToml(t, old).RPC.MaxSearchPageBytes)
+
+	custom := defaultConfigToml(t, func(c *config.Config) { c.RPC.MaxSearchPageBytes = 0 })
+	require.Equal(t, int64(0), readConfigToml(t, custom).RPC.MaxSearchPageBytes)
+
+	cfg := config.DefaultRPCConfig()
+	cfg.MaxSearchPageBytes = -1
+	require.ErrorContains(t, cfg.ValidateBasic(), "max_search_page_bytes")
+}

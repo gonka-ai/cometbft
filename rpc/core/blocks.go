@@ -214,6 +214,8 @@ func (env *Environment) BlockSearch(
 	// skip if block indexing is disabled
 	if _, ok := env.BlockIndexer.(*blockidxnull.BlockerIndexer); ok {
 		return nil, errors.New("block indexing is disabled")
+	} else if len(query) > maxQueryLength {
+		return nil, errors.New("maximum query length exceeded")
 	}
 
 	q, err := cmtquery.New(query)
@@ -249,6 +251,10 @@ func (env *Environment) BlockSearch(
 
 	skipCount := validateSkipCount(page, perPage)
 	pageSize := cmtmath.MinInt(perPage, totalCount-skipCount)
+
+	if err := env.checkSearchPageBytes(results[skipCount : skipCount+pageSize]); err != nil {
+		return nil, err
+	}
 
 	apiResults := make([]*ctypes.ResultBlock, 0, pageSize)
 	for i := skipCount; i < skipCount+pageSize; i++ {

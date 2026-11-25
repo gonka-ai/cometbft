@@ -109,6 +109,16 @@ func (env *Environment) TxSearch(
 	skipCount := validateSkipCount(page, perPage)
 	pageSize := cmtmath.MinInt(perPage, totalCount-skipCount)
 
+	if prove {
+		heights := make([]int64, 0, pageSize)
+		for _, r := range results[skipCount : skipCount+pageSize] {
+			heights = append(heights, r.Height)
+		}
+		if err := env.checkSearchPageBytes(heights); err != nil {
+			return nil, err
+		}
+	}
+
 	apiResults := make([]*ctypes.ResultTx, 0, pageSize)
 	for i := skipCount; i < skipCount+pageSize; i++ {
 		if err := ctx.Context().Err(); err != nil {

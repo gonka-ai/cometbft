@@ -252,6 +252,12 @@ max_body_bytes = {{ .RPC.MaxBodyBytes }}
 # Maximum size of request header, in bytes
 max_header_bytes = {{ .RPC.MaxHeaderBytes }}
 
+# Maximum total size, in bytes, of the blocks loaded for one page of
+# block_search, or of tx_search with prove=true. A larger page is refused
+# before any block is loaded ("use a smaller per_page"); a page of a single
+# block is always served. 0 means no limit.
+max_search_page_bytes = {{ .RPC.MaxSearchPageBytes }}
+
 # The path to a file containing certificate that is used to create the HTTPS server.
 # Might be either absolute path or path related to CometBFT's config directory.
 # If the certificate is signed by a certificate authority,
