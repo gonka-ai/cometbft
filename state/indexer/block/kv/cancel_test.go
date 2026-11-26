@@ -67,3 +67,58 @@ func TestBlockSearchCancelledMidwayReturnsError(t *testing.T) {
 		})
 	}
 }
+
+// countingDB counts iterator steps.
+type countingDB struct {
+	db.DB
+	steps *int
+}
+
+type countingIt struct {
+	db.Iterator
+	steps *int
+}
+
+func (c countingDB) Iterator(start, end []byte) (db.Iterator, error) {
+	it, err := c.DB.Iterator(start, end)
+	return countingIt{it, c.steps}, err
+}
+
+func (c countingDB) ReverseIterator(start, end []byte) (db.Iterator, error) {
+	it, err := c.DB.ReverseIterator(start, end)
+	return countingIt{it, c.steps}, err
+}
+
+func (c countingIt) Next() { *c.steps++; c.Iterator.Next() }
+
+// Review finding: entries outside the height bounds were skipped before the
+// cancellation check, so such a scan ran to the end of the prefix.
+func TestBlockSearchCancelStopsScanOutsideHeightBounds(t *testing.T) {
+	steps := 0
+	idx := New(countingDB{db.NewMemDB(), &steps})
+	for h := int64(1); h <= 2000; h++ {
+		require.NoError(t, idx.Index(types.EventDataNewBlockEvents{
+			Height: h,
+			Events: []abci.Event{{Type: "begin_event", Attributes: []abci.EventAttribute{
+				{Key: "proposer", Value: "FCAA001", Index: true},
+				{Key: "amount", Value: "7", Index: true},
+			}}},
+		}))
+	}
+	for _, q := range []string{
+		"begin_event.proposer = 'FCAA001' AND block.height > 5000",
+		"begin_event.proposer EXISTS AND block.height > 5000",
+		"begin_event.proposer CONTAINS 'CA' AND block.height > 5000",
+		"begin_event.amount > 0 AND block.height > 5000",
+		"begin_event.proposer EXISTS AND block.height = 5000",
+	} {
+		res, err := idx.Search(context.Background(), query.MustCompile(q))
+		require.NoError(t, err, q)
+		require.Empty(t, res, q)
+
+		steps = 0
+		_, err = idx.Search(&cancelAfterCtx{Context: context.Background(), after: 3}, query.MustCompile(q))
+		require.ErrorIs(t, err, context.Canceled, q)
+		require.Less(t, steps, 50, "%s: scanned %d entries after cancellation", q, steps)
+	}
+}

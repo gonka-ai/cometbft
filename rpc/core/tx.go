@@ -22,11 +22,11 @@ func (env *Environment) Tx(ctx *rpctypes.Context, hash []byte, prove bool) (*cty
 	}
 
 	if prove { // loads a full block
-		release, err := env.HeavyRequests.acquire(ctx.Context())
+		_, done, err := env.startHeavy(ctx, heavyBlock)
 		if err != nil {
 			return nil, err
 		}
-		defer release()
+		defer done()
 	}
 
 	r, err := env.TxIndexer.Get(hash)
@@ -78,11 +78,11 @@ func (env *Environment) TxSearch(
 		return nil, err
 	}
 
-	release, err := env.HeavyRequests.acquire(ctx.Context())
+	ctx, done, err := env.startHeavy(ctx, heavySearch)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
+	defer done()
 
 	results, totalCount, err := env.searchTxPage(ctx.Context(), q, orderBy, pagePtr, perPagePtr)
 	if err != nil {

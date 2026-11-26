@@ -267,13 +267,16 @@ RESULTS_LOOP:
 
 // filter runs every condition of q (except tx.hash, handled by the callers)
 // against the index and returns the intersection, keyed like setTmpHashes.
-// With a non-nil st it also records each matched transaction's position from
-// the index keys and stops with an error once a condition matches more than
-// st.maxMatches entries.
+//
+// Conditions run in the same order as before: ranges first, then the rest in
+// query order. The first condition that runs collects all its entries; later
+// ones only keep entries that intersect. With a non-nil st, a condition that
+// overflows st.maxMatches while collecting is put aside and the next one is
+// tried first; the set-aside conditions are applied after the others, where
+// they only keep intersecting entries. The intersection does not depend on
+// order, so the result is the same. filter fails only when every condition
+// matches more than st.maxMatches entries on its own.
 func (txi *TxIndex) filter(ctx context.Context, q *query.Query, st *scanState) (map[string][]byte, error) {
-	var hashesInitialized bool
-	filteredHashes := make(map[string][]byte)
-
 	// get a list of conditions (like "tx.height > 5")
 	conditions := q.Syntax()
 
@@ -289,6 +292,10 @@ func (txi *TxIndex) filter(ctx context.Context, q *query.Query, st *scanState) (
 		skipIndexes = append(skipIndexes, heightInfo.heightEqIdx)
 	}
 
+	// One step per condition, in the order they run.
+	type step func(filteredHashes map[string][]byte, firstRun bool) map[string][]byte
+	var steps []step
+
 	// extract ranges
 	// if both upper and lower bounds exist, it's better to get them in order not
 	// no iterate over kvs that are not within range.
@@ -298,7 +305,6 @@ func (txi *TxIndex) filter(ctx context.Context, q *query.Query, st *scanState) (
 		skipIndexes = append(skipIndexes, rangeIndexes...)
 
 		for _, qr := range ranges {
-
 			// If we have a query range over height and want to still look for
 			// specific event values we do not want to simply return all
 			// transactios in this height range. We remember the height range info
@@ -306,46 +312,54 @@ func (txi *TxIndex) filter(ctx context.Context, q *query.Query, st *scanState) (
 			if qr.Key == types.TxHeightKey && !heightInfo.onlyHeightRange {
 				continue
 			}
-			if !hashesInitialized {
-				filteredHashes = txi.matchRange(ctx, qr, startKey(qr.Key), filteredHashes, true, heightInfo, st)
-				hashesInitialized = true
-
-				// Ignore any remaining conditions if the first condition resulted
-				// in no matches (assuming implicit AND operand).
-				if len(filteredHashes) == 0 {
-					break
-				}
-			} else {
-				filteredHashes = txi.matchRange(ctx, qr, startKey(qr.Key), filteredHashes, false, heightInfo, st)
-			}
-			if st.stop() {
-				return nil, st.err()
-			}
+			steps = append(steps, func(filteredHashes map[string][]byte, firstRun bool) map[string][]byte {
+				return txi.matchRange(ctx, qr, startKey(qr.Key), filteredHashes, firstRun, heightInfo, st)
+			})
 		}
 	}
-
-	// if there is a height condition ("tx.height=3"), extract it
 
 	// for all other conditions
 	for i, c := range conditions {
 		if intInSlice(i, skipIndexes) {
 			continue
 		}
+		steps = append(steps, func(filteredHashes map[string][]byte, firstRun bool) map[string][]byte {
+			return txi.match(ctx, c, startKeyForCondition(c, heightInfo.height), filteredHashes, firstRun, heightInfo, st)
+		})
+	}
 
+	var hashesInitialized bool
+	filteredHashes := make(map[string][]byte)
+	var setAside []step
+	for _, s := range steps {
 		if !hashesInitialized {
-			filteredHashes = txi.match(ctx, c, startKeyForCondition(c, heightInfo.height), filteredHashes, true, heightInfo, st)
-			hashesInitialized = true
-
-			// Ignore any remaining conditions if the first condition resulted
-			// in no matches (assuming implicit AND operand).
-			if len(filteredHashes) == 0 {
-				break
+			res := s(filteredHashes, true)
+			if st.stop() {
+				// Too broad to start from: try the next condition first.
+				st.exceeded = false
+				setAside = append(setAside, s)
+				continue
 			}
-		} else {
-			filteredHashes = txi.match(ctx, c, startKeyForCondition(c, heightInfo.height), filteredHashes, false, heightInfo, st)
+			filteredHashes = res
+			hashesInitialized = true
+			continue
 		}
-		if st.stop() {
+		// Later conditions return early once the intersection is empty
+		// (assuming implicit AND operand).
+		filteredHashes = s(filteredHashes, false)
+		if st.stop() { // not expected: a later condition keeps at most what the first one collected
 			return nil, st.err()
+		}
+	}
+	if len(setAside) > 0 {
+		if !hashesInitialized {
+			return nil, st.err()
+		}
+		for _, s := range setAside {
+			filteredHashes = s(filteredHashes, false)
+			if st.stop() {
+				return nil, st.err()
+			}
 		}
 	}
 
@@ -362,15 +376,24 @@ func lookForHash(conditions []syntax.Condition) (hash []byte, ok bool, err error
 	return
 }
 
-func (*TxIndex) setTmpHashes(tmpHeights map[string][]byte, key, value []byte, st *scanState) {
+// setTmpHashes records a matched index entry. When keep is non-nil (a later
+// condition of an AND query), entries not already in keep are skipped: the
+// intersection would drop them anyway, so they are neither stored nor counted
+// against the match budget.
+func (*TxIndex) setTmpHashes(tmpHeights map[string][]byte, key, value []byte, st *scanState, keep map[string][]byte) {
 	eventSeq := extractEventSeqFromKey(key)
+	if keep != nil {
+		if _, ok := keep[string(value)+eventSeq]; !ok {
+			return
+		}
+	}
 
 	// Copy the value because the iterator will be reused.
 	valueCopy := make([]byte, len(value))
 	copy(valueCopy, value)
 
 	tmpHeights[string(valueCopy)+eventSeq] = valueCopy
-	st.record(key, valueCopy, len(tmpHeights))
+	st.record(len(tmpHeights))
 }
 
 // match returns all matching txs by hash that meet a given condition and start
@@ -394,6 +417,10 @@ func (txi *TxIndex) match(
 	}
 
 	tmpHashes := make(map[string][]byte)
+	var keep map[string][]byte // later conditions only collect what can survive the intersection
+	if !firstRun {
+		keep = filteredHashes
+	}
 
 	switch c.Op {
 	case syntax.TEq:
@@ -405,6 +432,13 @@ func (txi *TxIndex) match(
 
 	EQ_LOOP:
 		for ; it.Valid(); it.Next() {
+			// Check first: entries skipped below (outside the height bounds,
+			// unparsable) must not keep a cancelled scan going.
+			select {
+			case <-ctx.Done():
+				break EQ_LOOP
+			default:
+			}
 
 			// If we have a height range in a query, we need only transactions
 			// for this height
@@ -422,15 +456,9 @@ func (txi *TxIndex) match(
 			if !withinBounds {
 				continue
 			}
-			txi.setTmpHashes(tmpHashes, key, it.Value(), st)
+			txi.setTmpHashes(tmpHashes, key, it.Value(), st, keep)
 			if st.stop() {
 				break EQ_LOOP
-			}
-			// Potentially exit early.
-			select {
-			case <-ctx.Done():
-				break EQ_LOOP
-			default:
 			}
 		}
 		if err := it.Error(); err != nil {
@@ -448,6 +476,13 @@ func (txi *TxIndex) match(
 
 	EXISTS_LOOP:
 		for ; it.Valid(); it.Next() {
+			// Check first: entries skipped below (outside the height bounds,
+			// unparsable) must not keep a cancelled scan going.
+			select {
+			case <-ctx.Done():
+				break EXISTS_LOOP
+			default:
+			}
 			key := it.Key()
 			keyHeight, err := extractHeightFromKey(key)
 			if err != nil {
@@ -462,16 +497,9 @@ func (txi *TxIndex) match(
 			if !withinBounds {
 				continue
 			}
-			txi.setTmpHashes(tmpHashes, key, it.Value(), st)
+			txi.setTmpHashes(tmpHashes, key, it.Value(), st, keep)
 			if st.stop() {
 				break EXISTS_LOOP
-			}
-
-			// Potentially exit early.
-			select {
-			case <-ctx.Done():
-				break EXISTS_LOOP
-			default:
 			}
 		}
 		if err := it.Error(); err != nil {
@@ -490,6 +518,13 @@ func (txi *TxIndex) match(
 
 	CONTAINS_LOOP:
 		for ; it.Valid(); it.Next() {
+			// Check first: entries skipped below (outside the height bounds,
+			// unparsable) must not keep a cancelled scan going.
+			select {
+			case <-ctx.Done():
+				break CONTAINS_LOOP
+			default:
+			}
 			if !isTagKey(it.Key()) {
 				continue
 			}
@@ -509,17 +544,10 @@ func (txi *TxIndex) match(
 				if !withinBounds {
 					continue
 				}
-				txi.setTmpHashes(tmpHashes, key, it.Value(), st)
+				txi.setTmpHashes(tmpHashes, key, it.Value(), st, keep)
 				if st.stop() {
 					break CONTAINS_LOOP
 				}
-			}
-
-			// Potentially exit early.
-			select {
-			case <-ctx.Done():
-				break CONTAINS_LOOP
-			default:
 			}
 		}
 		if err := it.Error(); err != nil {
@@ -581,6 +609,10 @@ func (txi *TxIndex) matchRange(
 	}
 
 	tmpHashes := make(map[string][]byte)
+	var keep map[string][]byte // later conditions only collect what can survive the intersection
+	if !firstRun {
+		keep = filteredHashes
+	}
 
 	it, err := dbm.IteratePrefix(txi.store, startKey)
 	if err != nil {
@@ -591,6 +623,13 @@ func (txi *TxIndex) matchRange(
 
 LOOP:
 	for ; it.Valid(); it.Next() {
+		// Check first: entries skipped below (outside the height bounds,
+		// unparsable) must not keep a cancelled scan going.
+		select {
+		case <-ctx.Done():
+			break LOOP
+		default:
+		}
 		// TODO: We need to make a function for getting it.Key() as a byte slice with no copies.
 		// It currently copies the source data (which can change on a subsequent .Next() call) but that
 		// is not an issue for us.
@@ -635,7 +674,7 @@ LOOP:
 			if err != nil {
 				txi.log.Error("failed to parse bounds:", err)
 			} else if withinBounds {
-				txi.setTmpHashes(tmpHashes, key, it.Value(), st)
+				txi.setTmpHashes(tmpHashes, key, it.Value(), st, keep)
 				if st.stop() {
 					break LOOP
 				}
@@ -647,13 +686,6 @@ LOOP:
 			// 	if v == r.upperBound {
 			// 		break
 			// 	}
-		}
-
-		// Potentially exit early.
-		select {
-		case <-ctx.Done():
-			break LOOP
-		default:
 		}
 	}
 	if err := it.Error(); err != nil {

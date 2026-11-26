@@ -108,12 +108,10 @@ func TestTxSearchProvePageBudget(t *testing.T) {
 	})
 }
 
-func TestBlockSearchQueryLength(t *testing.T) {
-	env, _ := budgetEnv(1, heightsRange(1, 3))
-	long := "block.height > 0 AND " + strings.Repeat("a", maxQueryLength)
+// block_search had no query length limit in v0.38.21 and still has none.
+func TestBlockSearchLongQueryAccepted(t *testing.T) {
+	env, _ := budgetEnv(0, heightsRange(1, 3))
+	long := "block.height > 0 AND x.y = '" + strings.Repeat("a", 2*maxQueryLength) + "'"
 	_, err := env.BlockSearch(&rpctypes.Context{}, long, nil, nil, "")
-	require.ErrorContains(t, err, "maximum query length exceeded")
-
-	_, err = env.BlockSearch(&rpctypes.Context{}, "block.height > 0", nil, nil, "")
 	require.NoError(t, err)
 }

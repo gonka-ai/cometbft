@@ -1,9 +1,11 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
@@ -53,4 +55,47 @@ func newWSServer() *httptest.Server {
 	mux.HandleFunc("/websocket", wm.WebsocketHandler)
 
 	return httptest.NewServer(mux)
+}
+
+// Review finding: the connection context was created lazily by the first
+// handler that asked for it, unsynchronised with OnStop. A handler that first
+// asked after the client had gone got a context that was never cancelled.
+func TestWebsocketContextCancelledWhenClientLeavesMidCall(t *testing.T) {
+	disconnected := make(chan struct{})
+	result := make(chan error, 1)
+	funcMap := map[string]*RPCFunc{
+		"slow": NewWSRPCFunc(func(ctx *types.Context) (string, error) {
+			<-disconnected
+			select {
+			case <-ctx.Context().Done():
+				result <- nil
+			case <-time.After(5 * time.Second):
+				result <- errors.New("connection context not cancelled after the client left")
+			}
+			return "", nil
+		}, ""),
+	}
+	wm := NewWebsocketManager(funcMap,
+		OnDisconnect(func(string) { close(disconnected) }),
+		PingPeriod(20*time.Millisecond))
+	wm.SetLogger(log.TestingLogger())
+	mux := http.NewServeMux()
+	mux.HandleFunc("/websocket", wm.WebsocketHandler)
+	s := httptest.NewServer(mux)
+	defer s.Close()
+
+	c, dialResp, err := (&websocket.Dialer{}).Dial("ws://"+s.Listener.Addr().String()+"/websocket", nil)
+	require.NoError(t, err)
+	dialResp.Body.Close()
+	req, err := types.MapToRequest(types.JSONRPCStringID("slow"), "slow", map[string]interface{}{})
+	require.NoError(t, err)
+	require.NoError(t, c.WriteJSON(req))
+	require.NoError(t, c.UnderlyingConn().Close())
+
+	select {
+	case err := <-result:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("handler did not finish")
+	}
 }

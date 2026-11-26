@@ -122,11 +122,11 @@ func (env *Environment) HeaderByHash(_ *rpctypes.Context, hash bytes.HexBytes) (
 // If no height is provided, it will fetch the latest block.
 // More: https://docs.cometbft.com/v0.38.x/rpc/#/Info/block
 func (env *Environment) Block(ctx *rpctypes.Context, heightPtr *int64) (*ctypes.ResultBlock, error) {
-	release, err := env.HeavyRequests.acquire(ctx.Context())
+	_, done, err := env.startHeavy(ctx, heavyBlock)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
+	defer done()
 
 	height, err := env.getHeight(env.BlockStore.Height(), heightPtr)
 	if err != nil {
@@ -144,11 +144,11 @@ func (env *Environment) Block(ctx *rpctypes.Context, heightPtr *int64) (*ctypes.
 // BlockByHash gets block by hash.
 // More: https://docs.cometbft.com/v0.38.x/rpc/#/Info/block_by_hash
 func (env *Environment) BlockByHash(ctx *rpctypes.Context, hash []byte) (*ctypes.ResultBlock, error) {
-	release, err := env.HeavyRequests.acquire(ctx.Context())
+	_, done, err := env.startHeavy(ctx, heavyBlock)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
+	defer done()
 
 	block := env.BlockStore.LoadBlockByHash(hash)
 	if block == nil {
@@ -194,11 +194,11 @@ func (env *Environment) Commit(_ *rpctypes.Context, heightPtr *int64) (*ctypes.R
 // getBlock(h).Txs[5]
 // More: https://docs.cometbft.com/v0.38.x/rpc/#/Info/block_results
 func (env *Environment) BlockResults(ctx *rpctypes.Context, heightPtr *int64) (*ctypes.ResultBlockResults, error) {
-	release, err := env.HeavyRequests.acquire(ctx.Context())
+	_, done, err := env.startHeavy(ctx, heavyBlock)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
+	defer done()
 
 	height, err := env.getHeight(env.BlockStore.Height(), heightPtr)
 	if err != nil {
@@ -232,8 +232,6 @@ func (env *Environment) BlockSearch(
 	// skip if block indexing is disabled
 	if _, ok := env.BlockIndexer.(*blockidxnull.BlockerIndexer); ok {
 		return nil, errors.New("block indexing is disabled")
-	} else if len(query) > maxQueryLength {
-		return nil, errors.New("maximum query length exceeded")
 	}
 
 	q, err := cmtquery.New(query)
@@ -241,11 +239,11 @@ func (env *Environment) BlockSearch(
 		return nil, err
 	}
 
-	release, err := env.HeavyRequests.acquire(ctx.Context())
+	ctx, done, err := env.startHeavy(ctx, heavySearch)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
+	defer done()
 
 	results, err := env.BlockIndexer.Search(ctx.Context(), q)
 	if err != nil {

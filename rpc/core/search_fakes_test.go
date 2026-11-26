@@ -32,6 +32,8 @@ func (s *fakeBlockStore) LoadBlock(height int64) *types.Block {
 	return &types.Block{Header: types.Header{Height: height}, Data: types.Data{Txs: types.Txs{[]byte("tx0"), []byte("tx1")}}}
 }
 
+func (s *fakeBlockStore) LoadBlockByHash([]byte) *types.Block { return s.LoadBlock(1) }
+
 func (s *fakeBlockStore) Height() int64 { return 100 }
 
 func (s *fakeBlockStore) Base() int64 { return 1 }
@@ -49,8 +51,9 @@ func (s *fakeBlockStore) loaded() []int64 {
 // fakeBlockIndexer returns the given heights and records the search context.
 type fakeBlockIndexer struct {
 	indexer.BlockIndexer
-	heights  []int64
-	onSearch func()
+	heights     []int64
+	onSearch    func()
+	onSearchCtx func(context.Context)
 
 	mu  sync.Mutex
 	ctx context.Context
@@ -62,6 +65,9 @@ func (f *fakeBlockIndexer) Search(ctx context.Context, _ *query.Query) ([]int64,
 	f.mu.Unlock()
 	if f.onSearch != nil {
 		f.onSearch()
+	}
+	if f.onSearchCtx != nil {
+		f.onSearchCtx(ctx)
 	}
 	return append([]int64(nil), f.heights...), nil
 }

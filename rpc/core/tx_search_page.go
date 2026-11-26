@@ -30,13 +30,18 @@ func (env *Environment) searchTxPage(
 	orderBy string,
 	pagePtr, perPagePtr *int,
 ) ([]*abci.TxResult, int, error) {
+	// order_by is checked after the search, as before, so a query that fails
+	// reports its own error first.
 	var desc bool
-	switch orderBy {
-	case "desc":
-		desc = true
-	case "asc", "":
-	default:
-		return nil, 0, errOrderBy
+	checkOrder := func() error {
+		switch orderBy {
+		case "desc":
+			desc = true
+		case "asc", "":
+		default:
+			return errOrderBy
+		}
+		return nil
 	}
 	less := func(hi, hj int64, ii, ij uint32) bool {
 		if hi == hj {
@@ -65,6 +70,9 @@ func (env *Environment) searchTxPage(
 		if err != nil {
 			return nil, 0, err
 		}
+		if err := checkOrder(); err != nil {
+			return nil, 0, err
+		}
 		sort.Slice(positions, func(i, j int) bool {
 			return less(positions[i].Height, positions[j].Height, positions[i].Index, positions[j].Index)
 		})
@@ -91,6 +99,9 @@ func (env *Environment) searchTxPage(
 
 	results, err := env.TxIndexer.Search(ctx, q)
 	if err != nil {
+		return nil, 0, err
+	}
+	if err := checkOrder(); err != nil {
 		return nil, 0, err
 	}
 	sort.Slice(results, func(i, j int) bool {

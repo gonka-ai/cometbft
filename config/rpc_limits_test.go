@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
@@ -104,4 +105,18 @@ func TestRPCMaxTxSearchMatches(t *testing.T) {
 	cfg := config.DefaultRPCConfig()
 	cfg.MaxTxSearchMatches = -1
 	require.ErrorContains(t, cfg.ValidateBasic(), "max_tx_search_matches")
+}
+
+func TestRPCHeavyRequestTimeout(t *testing.T) {
+	require.Equal(t, 10*time.Second, config.DefaultRPCConfig().HeavyRequestTimeout)
+
+	toml := defaultConfigToml(t, nil)
+	require.Contains(t, toml, `heavy_request_timeout = "10s"`)
+	require.Equal(t, 10*time.Second, readConfigToml(t, toml).RPC.HeavyRequestTimeout)
+	require.Equal(t, 10*time.Second, readConfigToml(t, withoutKeys(toml, "heavy_request_timeout")).RPC.HeavyRequestTimeout)
+	require.Equal(t, time.Duration(0), readConfigToml(t, defaultConfigToml(t, func(c *config.Config) { c.RPC.HeavyRequestTimeout = 0 })).RPC.HeavyRequestTimeout)
+
+	cfg := config.DefaultRPCConfig()
+	cfg.HeavyRequestTimeout = -time.Second
+	require.ErrorContains(t, cfg.ValidateBasic(), "heavy_request_timeout")
 }

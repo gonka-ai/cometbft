@@ -166,6 +166,9 @@ func newWSConnection(
 	}
 	wsc.baseConn.SetReadLimit(wsc.readLimit)
 	wsc.BaseService = *service.NewBaseService(nil, "wsConnection", wsc)
+	// Created up front: handlers read it from the read routine while OnStop
+	// cancels it from the handler goroutine.
+	wsc.ctx, wsc.cancel = context.WithCancel(context.Background())
 	return wsc
 }
 
@@ -237,9 +240,7 @@ func (wsc *wsConnection) OnStop() {
 		wsc.onDisconnect(wsc.remoteAddr)
 	}
 
-	if wsc.ctx != nil {
-		wsc.cancel()
-	}
+	wsc.cancel()
 }
 
 // GetRemoteAddr returns the remote address of the underlying connection.
@@ -279,10 +280,6 @@ func (wsc *wsConnection) TryWriteRPCResponse(resp types.RPCResponse) bool {
 // Context returns the connection's context.
 // The context is canceled when the client's connection closes.
 func (wsc *wsConnection) Context() context.Context {
-	if wsc.ctx != nil {
-		return wsc.ctx
-	}
-	wsc.ctx, wsc.cancel = context.WithCancel(context.Background())
 	return wsc.ctx
 }
 

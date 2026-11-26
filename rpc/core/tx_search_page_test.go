@@ -172,3 +172,14 @@ func TestTxSearchOrder(t *testing.T) {
 		}
 	}
 }
+
+// v0.38.21 checked order_by after the search, so a failing query reported its
+// own error even with a bad order_by.
+func TestTxSearchQueryErrorBeforeOrderByError(t *testing.T) {
+	env := &Environment{TxIndexer: buildTxSearchIndex(t, 2, 1), Config: *cfg.DefaultRPCConfig()}
+	_, err := env.TxSearch(&rpctypes.Context{}, "tx.hash = 'ZZ'", false, nil, nil, "sideways")
+	require.ErrorContains(t, err, "error during searching for a hash in the query")
+
+	_, err = env.TxSearch(&rpctypes.Context{}, "tx.height > 0", false, nil, nil, "sideways")
+	require.ErrorContains(t, err, "expected order_by to be either `asc` or `desc` or empty")
+}
