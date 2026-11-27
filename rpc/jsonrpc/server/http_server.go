@@ -290,9 +290,10 @@ func Listen(addr string, maxOpenConnections int) (listener net.Listener, err err
 func PreChecksHandler(next http.Handler, config *Config) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// A response finished after WriteTimeout is dropped by net/http anyway,
-		// so stop the work at that point. Websocket connections are long-lived
-		// and use their own per-connection context.
-		if config.WriteTimeout > 0 && !isWebsocketUpgrade(r) {
+		// so stop the work at that point. This applies to every request: a
+		// websocket connection runs its calls under its own context, which does
+		// not derive from the request's, so headers cannot opt out of it.
+		if config.WriteTimeout > 0 {
 			ctx, cancel := context.WithTimeout(r.Context(), config.WriteTimeout)
 			defer cancel()
 			r = r.WithContext(ctx)
@@ -336,8 +337,4 @@ func PreChecksHandler(next http.Handler, config *Config) http.Handler {
 		// next handler
 		next.ServeHTTP(w, r)
 	})
-}
-
-func isWebsocketUpgrade(r *http.Request) bool {
-	return strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
 }
