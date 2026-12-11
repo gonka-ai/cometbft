@@ -554,31 +554,34 @@ func TestFilterMsgBytes(t *testing.T) {
 		},
 		{
 			// After catching up, the pool stops but in-flight responses from our
-			// own requests arrive after the switch to consensus. The peer is
-			// honest and must not be disconnected.
-			name: "allows late BlockResponse after pool stops for consensus switch",
+			// own requests arrive after the switch to consensus. The response
+			// is dropped; the peer is honest and must not be disconnected.
+			name: "drops late BlockResponse within the grace period after the consensus switch",
 			setup: func(t *testing.T) *Reactor {
 				r := newFilterReactor(t)
-				require.NoError(t, r.pool.Stop())
-				return r
-			},
-			chID:    BlocksyncChannel,
-			peer:    unexpected,
-			bytesFn: blockResponseBytes,
-		},
-		{
-			// Any connected peer can reach this path once the pool is stopped,
-			// so the sig-count guard must still apply here.
-			name: "rejects oversized BlockResponse after pool stops for consensus switch",
-			setup: func(t *testing.T) *Reactor {
-				r := newFilterReactor(t)
+				r.poolStoppedAt.Store(time.Now().UnixNano())
 				require.NoError(t, r.pool.Stop())
 				return r
 			},
 			chID:      BlocksyncChannel,
 			peer:      unexpected,
-			bytesFn:   func(t *testing.T) []byte { return blockResponseBytesWithSigs(t, types.MaxVotesCount+1, 0) },
-			expectErr: "too many commit signatures",
+			bytesFn:   blockResponseBytes,
+			expectErr: p2p.ErrDropMsg.Error(),
+		},
+		{
+			// Once the grace period is over no request of ours can still be in
+			// flight, so a BlockResponse is unsolicited.
+			name: "rejects BlockResponse after the grace period",
+			setup: func(t *testing.T) *Reactor {
+				r := newFilterReactor(t)
+				r.poolStoppedAt.Store(time.Now().Add(-lateResponseGrace - time.Second).UnixNano())
+				require.NoError(t, r.pool.Stop())
+				return r
+			},
+			chID:      BlocksyncChannel,
+			peer:      unexpected,
+			bytesFn:   blockResponseBytes,
+			expectErr: "blocksync has finished",
 		},
 		{
 			name:      "rejects unsolicited BlockResponse with no requesters",

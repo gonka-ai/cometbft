@@ -70,8 +70,18 @@ type Reactor struct {
 
 	switchToConsensusMs int
 
+	// When the pool stopped for the switch to consensus, in unix nanoseconds.
+	// Zero until then.
+	poolStoppedAt atomic.Int64
+
 	metrics *Metrics
 }
+
+// lateResponseGrace is how long after the switch to consensus an answer to one
+// of our own block requests may still arrive. Such an answer is dropped without
+// being decoded and its sender stays connected. After the grace period a
+// BlockResponse can only be unsolicited.
+var lateResponseGrace = 60 * time.Second // not const so tests can override it
 
 // NewReactor returns new reactor instance.
 func NewReactor(state sm.State, blockExec *sm.BlockExecutor, store *store.BlockStore,
@@ -300,12 +310,17 @@ func (bcR *Reactor) FilterMsgBytes(chID byte, src p2p.Peer, msgBytes []byte) err
 	if !bcR.blockSync.Load() {
 		return errors.New("unsolicited BlockResponse: blocksync not active")
 	}
-	// Pool has stopped (switched to consensus). Requests we sent before the
-	// transition are still in flight; the peers are honest and must not be
-	// disconnected for answering our own requests. Still enforce the sig-count
-	// guard below, since any connected peer can reach this path now.
+	// Pool has stopped (switched to consensus). Nothing reads a block any
+	// more, so no BlockResponse is decoded from here on. Requests we sent
+	// before the transition may still be in flight: for a grace period the
+	// answer is dropped and the peer, which is honest, stays connected. After
+	// that any BlockResponse is unsolicited and its sender is disconnected.
 	if !bcR.pool.IsRunning() {
-		return validateMaxVotes(stub.BlockResponse)
+		stoppedAt := bcR.poolStoppedAt.Load()
+		if stoppedAt != 0 && time.Since(time.Unix(0, stoppedAt)) <= lateResponseGrace {
+			return fmt.Errorf("late BlockResponse from peer %s after the switch to consensus: %w", src.ID(), p2p.ErrDropMsg)
+		}
+		return fmt.Errorf("unsolicited BlockResponse from peer %s: blocksync has finished", src.ID())
 	}
 
 	// ensure we have an outstanding request to this peer
@@ -499,6 +514,9 @@ FOR_LOOP:
 			}
 			if r.pool.IsCaughtUp() || r.localNodeBlocksTheChain(state) {
 				r.Logger.Info("Time to switch to consensus reactor!", "height", height)
+				// Set before the pool stops, so the filter never sees a
+				// stopped pool without a stop time.
+				r.poolStoppedAt.Store(time.Now().UnixNano())
 				if err := r.pool.Stop(); err != nil {
 					r.Logger.Error("Error stopping pool", "err", err)
 				}

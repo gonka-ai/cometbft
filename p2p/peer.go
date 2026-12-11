@@ -1,6 +1,7 @@
 package p2p
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"reflect"
@@ -408,6 +409,9 @@ func createMConnection(
 		// give reactors a chance to reject the raw bytes before unmarshalling
 		if f, ok := reactor.(MsgBytesFilter); ok {
 			if err := f.FilterMsgBytes(chID, p, msgBytes); err != nil {
+				if errors.Is(err, ErrDropMsg) {
+					return
+				}
 				panic(fmt.Errorf("rejected msg on chID %#x from %s: %w", chID, p.ID(), err))
 			}
 		}

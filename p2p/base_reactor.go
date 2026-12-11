@@ -1,9 +1,15 @@
 package p2p
 
 import (
+	"errors"
+
 	"github.com/cometbft/cometbft/libs/service"
 	"github.com/cometbft/cometbft/p2p/conn"
 )
+
+// ErrDropMsg is returned by FilterMsgBytes, wrapped or not, to drop a message
+// before it is unmarshalled while keeping the peer connected.
+var ErrDropMsg = errors.New("message dropped by reactor filter")
 
 // Reactor is responsible for handling incoming messages on one or more
 // Channel. Switch calls GetChannels when reactor is added to it. When a new
@@ -46,7 +52,8 @@ type Reactor interface {
 // MsgBytesFilter is an optional interface a Reactor may implement to inspect
 // raw message bytes on a channel before they are protobuf unmarshalled. If
 // FilterMsgBytes returns a non-nil error, the message is dropped and the peer
-// is disconnected.
+// is disconnected. An error that wraps ErrDropMsg drops the message and keeps
+// the peer.
 type MsgBytesFilter interface {
 	FilterMsgBytes(chID byte, src Peer, msgBytes []byte) error
 }
