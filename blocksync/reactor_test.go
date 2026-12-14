@@ -840,22 +840,22 @@ func NewByzantineReactor(conR *Reactor) *ByzantineReactor {
 // if we have it. Otherwise, we'll respond saying we don't have it.
 // Byzantine modification: if corruptedBlock is set, send the wrong Block.
 func (bcR *ByzantineReactor) respondToPeer(msg *bcproto.BlockRequest, src p2p.Peer) (queued bool) {
+	if sc, ok := src.(sendQueueChecker); ok && !sc.CanSend(BlocksyncChannel) {
+		bcR.Logger.Debug("Send queue full, drop block request", "peer", src.ID(), "height", msg.Height)
+		return false
+	}
+
 	block := bcR.store.LoadBlock(msg.Height)
 	if block == nil {
-		bcR.Logger.Info("Peer asking for a block we don't have", "src", src, "height", msg.Height)
+		bcR.Logger.Debug("Peer asking for a block we don't have", "src", src, "height", msg.Height)
 		return src.TrySend(p2p.Envelope{
 			ChannelID: BlocksyncChannel,
 			Message:   &bcproto.NoBlockResponse{Height: msg.Height},
 		})
 	}
 
-	state, err := bcR.blockExec.Store().Load()
-	if err != nil {
-		bcR.Logger.Error("loading state", "err", err)
-		return false
-	}
 	var extCommit *types.ExtendedCommit
-	voteExtensionEnabled := state.ConsensusParams.ABCI.VoteExtensionsEnabled(msg.Height)
+	voteExtensionEnabled := (types.ABCIParams{VoteExtensionsEnableHeight: bcR.voteExtensionsEnableHeight.Load()}).VoteExtensionsEnabled(msg.Height)
 	incorrectBlock := bcR.corruptedBlock == msg.Height
 	if voteExtensionEnabled && !incorrectBlock || !voteExtensionEnabled && incorrectBlock {
 		extCommit = bcR.store.LoadBlockExtendedCommit(msg.Height)

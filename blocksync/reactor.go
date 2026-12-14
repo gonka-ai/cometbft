@@ -21,6 +21,9 @@ const (
 	// BlocksyncChannel is a channel for blocks and status updates (`BlockStore` height)
 	BlocksyncChannel = byte(0x40)
 
+	// Slightly above maxPendingRequestsPerPeer (20).
+	blocksyncSendQueueCapacity = 32
+
 	trySyncIntervalMS = 10
 
 	// stop syncing when last block's time is
@@ -32,6 +35,11 @@ const (
 	// check if we should switch to consensus reactor
 	switchToConsensusIntervalSeconds = 1
 )
+
+// Optional CanSend; *p2p.peer has it, Peer interface does not.
+type sendQueueChecker interface {
+	CanSend(chID byte) bool
+}
 
 type consensusReactor interface {
 	// for when we switch from blocksync reactor and block sync to
@@ -73,6 +81,16 @@ type Reactor struct {
 	// When the pool stopped for the switch to consensus, in unix nanoseconds.
 	// Zero until then.
 	poolStoppedAt atomic.Int64
+
+	// voteExtensionsEnableHeight is the chain's vote extension enable height.
+	// It is read from state when the reactor is created and again in
+	// SwitchToBlockSync, so that answering a BlockRequest does not load state.
+	// It is NOT refreshed while the node runs. Vote extensions are off on
+	// Gonka (height 0). If a param change ever enables them, every node has
+	// to restart before it serves blocks above that height. Until then it
+	// sends them without their extended commit, and syncing peers reject
+	// them.
+	voteExtensionsEnableHeight atomic.Int64
 
 	metrics *Metrics
 }
@@ -134,6 +152,7 @@ func NewReactorWithAddr(state sm.State, blockExec *sm.BlockExecutor, store *stor
 		metrics:      metrics,
 	}
 	bcR.blockSync.Store(blockSync)
+	bcR.voteExtensionsEnableHeight.Store(state.ConsensusParams.ABCI.VoteExtensionsEnableHeight)
 	bcR.BaseReactor = *p2p.NewBaseReactor("Reactor", bcR)
 	return bcR
 }
@@ -164,6 +183,7 @@ func (bcR *Reactor) OnStart() error {
 func (bcR *Reactor) SwitchToBlockSync(state sm.State) error {
 	bcR.blockSync.Store(true)
 	bcR.initialState = state
+	bcR.voteExtensionsEnableHeight.Store(state.ConsensusParams.ABCI.VoteExtensionsEnableHeight)
 
 	bcR.pool.height = state.LastBlockHeight + 1
 	err := bcR.pool.Start()
@@ -194,7 +214,7 @@ func (bcR *Reactor) GetChannels() []*p2p.ChannelDescriptor {
 		{
 			ID:                  BlocksyncChannel,
 			Priority:            5,
-			SendQueueCapacity:   1000,
+			SendQueueCapacity:   blocksyncSendQueueCapacity,
 			RecvBufferCapacity:  50 * 4096,
 			RecvMessageCapacity: MaxMsgSize,
 			MessageType:         &bcproto.Message{},
@@ -225,22 +245,23 @@ func (bcR *Reactor) RemovePeer(peer p2p.Peer, _ interface{}) {
 // respondToPeer loads a block and sends it to the requesting peer,
 // if we have it. Otherwise, we'll respond saying we don't have it.
 func (bcR *Reactor) respondToPeer(msg *bcproto.BlockRequest, src p2p.Peer) (queued bool) {
+	// Skip LoadBlock when the peer's send queue is full.
+	if sc, ok := src.(sendQueueChecker); ok && !sc.CanSend(BlocksyncChannel) {
+		bcR.Logger.Debug("Send queue full, drop block request", "peer", src.ID(), "height", msg.Height)
+		return false
+	}
+
 	block := bcR.store.LoadBlock(msg.Height)
 	if block == nil {
-		bcR.Logger.Info("Peer asking for a block we don't have", "src", src, "height", msg.Height)
+		bcR.Logger.Debug("Peer asking for a block we don't have", "src", src, "height", msg.Height)
 		return src.TrySend(p2p.Envelope{
 			ChannelID: BlocksyncChannel,
 			Message:   &bcproto.NoBlockResponse{Height: msg.Height},
 		})
 	}
 
-	state, err := bcR.blockExec.Store().Load()
-	if err != nil {
-		bcR.Logger.Error("loading state", "err", err)
-		return false
-	}
 	var extCommit *types.ExtendedCommit
-	if state.ConsensusParams.ABCI.VoteExtensionsEnabled(msg.Height) {
+	if (types.ABCIParams{VoteExtensionsEnableHeight: bcR.voteExtensionsEnableHeight.Load()}).VoteExtensionsEnabled(msg.Height) {
 		extCommit = bcR.store.LoadBlockExtendedCommit(msg.Height)
 		if extCommit == nil {
 			bcR.Logger.Error("found block in store with no extended commit", "block", block)

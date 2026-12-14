@@ -564,6 +564,35 @@ func TestMConnectionTrySend(t *testing.T) {
 	assert.Equal(t, "TrySend", <-resultCh)
 }
 
+func TestChannelCanSendUsesChannelCapacity(t *testing.T) {
+	server, client := NetPipe()
+	defer server.Close()
+	defer client.Close()
+
+	// The connection is never started, so no send routine drains the queues
+	// and the queue sizes below are exact.
+	chDescs := []*ChannelDescriptor{
+		{ID: 0x01, Priority: 1, SendQueueCapacity: 3},
+		{ID: 0x02, Priority: 1}, // default capacity
+	}
+	mconn := NewMConnection(client, chDescs, func(byte, []byte) {}, func(interface{}) {})
+	msg := []byte("x")
+
+	ch := mconn.channelsIdx[0x01]
+	for i := 0; i < 3; i++ {
+		require.True(t, ch.canSend(), "message %d", i)
+		require.True(t, ch.trySendBytes(msg), "message %d", i)
+	}
+	require.False(t, ch.canSend(), "canSend must track the channel's SendQueueCapacity, not the default of 1")
+	require.False(t, ch.trySendBytes(msg))
+
+	chDefault := mconn.channelsIdx[0x02]
+	require.True(t, chDefault.canSend())
+	require.True(t, chDefault.trySendBytes(msg))
+	require.False(t, chDefault.canSend())
+	require.False(t, chDefault.trySendBytes(msg))
+}
+
 //nolint:lll //ignore line length for tests
 func TestConnVectors(t *testing.T) {
 
