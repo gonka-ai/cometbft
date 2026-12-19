@@ -85,14 +85,17 @@ type MConnection struct {
 	bufConnWriter *bufio.Writer
 	sendMonitor   *flow.Monitor
 	recvMonitor   *flow.Monitor
-	send          chan struct{}
-	pong          chan struct{}
-	channels      []*Channel
-	channelsIdx   map[byte]*Channel
-	onReceive     receiveCbFunc
-	onError       errorCbFunc
-	errored       uint32
-	config        MConnConfig
+	// recvOnWire is set when conn is a SecretConnection. Sealed frames are
+	// accounted there, so recvRoutine must not also charge plaintext bytes.
+	recvOnWire  bool
+	send        chan struct{}
+	pong        chan struct{}
+	channels    []*Channel
+	channelsIdx map[byte]*Channel
+	onReceive   receiveCbFunc
+	onError     errorCbFunc
+	errored     uint32
+	config      MConnConfig
 
 	// Closing quitSendRoutine will cause the sendRoutine to eventually quit.
 	// doneSendRoutine is closed when the sendRoutine actually quits.
@@ -206,6 +209,10 @@ func NewMConnectionWithConfig(
 	}
 	mconn.channels = channels
 	mconn.channelsIdx = channelsIdx
+	if sc, ok := conn.(*SecretConnection); ok {
+		sc.SetRecvMeter(mconn.meterSealedRecv)
+		mconn.recvOnWire = true
+	}
 
 	mconn.BaseService = *service.NewBaseService(nil, "MConnection", mconn)
 
@@ -583,6 +590,15 @@ func (c *MConnection) sendPacketMsgOnChannel(w protoio.Writer, sendChannel *Chan
 	return n, false
 }
 
+// meterSealedRecv charges RecvRate for one ciphertext frame.
+func (c *MConnection) meterSealedRecv(n int) {
+	if n <= 0 {
+		return
+	}
+	c.recvMonitor.Limit(n, atomic.LoadInt64(&c.config.RecvRate), true)
+	c.recvMonitor.Update(n)
+}
+
 // recvRoutine reads PacketMsgs and reconstructs the message using the channels' "recving" buffer.
 // After a whole message has been assembled, it's pushed to onReceive().
 // Blocks depending on how the connection is throttled.
@@ -594,8 +610,12 @@ func (c *MConnection) recvRoutine() {
 
 FOR_LOOP:
 	for {
-		// Block until .recvMonitor says we can read.
-		c.recvMonitor.Limit(c._maxPacketMsgSize, atomic.LoadInt64(&c.config.RecvRate), true)
+		// Block until .recvMonitor says we can read. A SecretConnection
+		// accounts each sealed frame inside Read, which is what actually
+		// comes off the wire.
+		if !c.recvOnWire {
+			c.recvMonitor.Limit(c._maxPacketMsgSize, atomic.LoadInt64(&c.config.RecvRate), true)
+		}
 
 		// Peek into bufConnReader for debugging
 		/*
@@ -615,7 +635,9 @@ FOR_LOOP:
 		var packet tmp2p.Packet
 
 		_n, err := protoReader.ReadMsg(&packet)
-		c.recvMonitor.Update(_n)
+		if !c.recvOnWire {
+			c.recvMonitor.Update(_n)
+		}
 		if err != nil {
 			// stopServices was invoked and we are shutting down
 			// receiving is expected to fail since we will close the connection

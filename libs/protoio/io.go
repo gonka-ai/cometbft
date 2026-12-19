@@ -91,6 +91,13 @@ func newByteReader(r io.Reader) *byteReader {
 func (r *byteReader) ReadByte() (byte, error) {
 	n, err := r.reader.Read(r.buf)
 	r.bytesRead += n
+	// (0, nil) is not a byte. Returning r.buf[0] would replay a stale value.
+	if n < 1 {
+		if err == nil {
+			err = io.ErrNoProgress
+		}
+		return 0x00, err
+	}
 	if err != nil {
 		return 0x00, err
 	}

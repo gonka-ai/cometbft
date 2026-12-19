@@ -88,6 +88,10 @@ type SecretConnection struct {
 	recvNonce       *[aeadNonceSize]byte
 	recvFrame       []byte
 	recvSealedFrame []byte
+	// recvMeter, if set, is called with the sealed frame size after each
+	// frame is read. Plaintext length is not a substitute: a short chunk
+	// is still one full frame on the wire.
+	recvMeter func(n int)
 
 	sendMtx         cmtsync.Mutex
 	sendNonce       *[aeadNonceSize]byte
@@ -237,6 +241,14 @@ func (sc *SecretConnection) Write(data []byte) (n int, err error) {
 	return n, err
 }
 
+// SetRecvMeter installs a callback invoked with the sealed frame size
+// after each frame is taken from the connection's read buffer.
+func (sc *SecretConnection) SetRecvMeter(meter func(n int)) {
+	sc.recvMtx.Lock()
+	sc.recvMeter = meter
+	sc.recvMtx.Unlock()
+}
+
 // CONTRACT: data smaller than dataMaxSize is read atomically.
 func (sc *SecretConnection) Read(data []byte) (n int, err error) {
 	sc.recvMtx.Lock()
@@ -255,6 +267,9 @@ func (sc *SecretConnection) Read(data []byte) (n int, err error) {
 	if err != nil {
 		return n, err
 	}
+	if sc.recvMeter != nil {
+		sc.recvMeter(len(sealedFrame))
+	}
 
 	// decrypt the frame.
 	// reads and updates the sc.recvNonce
@@ -269,6 +284,12 @@ func (sc *SecretConnection) Read(data []byte) (n int, err error) {
 	// copy checkLength worth into data,
 	// set recvBuffer to the rest.
 	chunkLength := binary.LittleEndian.Uint32(frame) // read the first four bytes
+	// A zero-length chunk returns (0, nil) from Read. The delimited reader
+	// treats that as "try again" and never finishes a packet. Honest Write
+	// never emits one.
+	if chunkLength == 0 {
+		return 0, errors.New("chunkLength is zero")
+	}
 	if chunkLength > dataMaxSize {
 		return 0, errors.New("chunkLength is greater than dataMaxSize")
 	}

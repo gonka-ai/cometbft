@@ -1,8 +1,10 @@
 package conn
 
 import (
+	"bytes"
 	"encoding/hex"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/cometbft/cometbft/crypto/ed25519"
 	"github.com/cometbft/cometbft/libs/log"
 	"github.com/cometbft/cometbft/libs/protoio"
 	tmp2p "github.com/cometbft/cometbft/proto/tendermint/p2p"
@@ -655,5 +658,135 @@ func stopAll(t *testing.T, stoppers ...stopper) func() {
 				t.Log(err)
 			}
 		}
+	}
+}
+
+// makeSecretNetConnPair returns two SecretConnections joined by net.Pipe.
+// An MConnection needs a net.Conn underneath, which the io.Pipe pair of
+// makeSecretConnPair is not.
+func makeSecretNetConnPair(t *testing.T) (foo, bar *SecretConnection) {
+	t.Helper()
+	fooConn, barConn := NetPipe()
+	var (
+		fooErr, barErr error
+		wg             sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		foo, fooErr = MakeSecretConnection(fooConn, ed25519.GenPrivKey())
+	}()
+	go func() {
+		defer wg.Done()
+		bar, barErr = MakeSecretConnection(barConn, ed25519.GenPrivKey())
+	}()
+	wg.Wait()
+	require.NoError(t, fooErr)
+	require.NoError(t, barErr)
+	return foo, bar
+}
+
+// A running MConnection over a SecretConnection charges RecvRate for what is
+// on the wire: whole sealed frames, however little payload they carry.
+func TestMConnectionMetersSealedFrames(t *testing.T) {
+	const sealedFrameSize = totalFrameSize + aeadSizeOverhead
+
+	foo, bar := makeSecretNetConnPair(t)
+	chDescs := []*ChannelDescriptor{{ID: 0x01, Priority: 1, SendQueueCapacity: 1}}
+	received := make(chan []byte, 1)
+
+	sender := NewMConnectionWithConfig(foo, chDescs, func(byte, []byte) {}, func(any) {}, DefaultMConnConfig())
+	sender.SetLogger(log.TestingLogger().With("module", "sender"))
+	receiver := NewMConnectionWithConfig(
+		bar,
+		chDescs,
+		func(_ byte, msgBytes []byte) { received <- append([]byte(nil), msgBytes...) },
+		func(any) {},
+		DefaultMConnConfig(),
+	)
+	receiver.SetLogger(log.TestingLogger().With("module", "receiver"))
+	require.NoError(t, sender.Start())
+	require.NoError(t, receiver.Start())
+	t.Cleanup(stopAll(t, sender, receiver))
+
+	// Two bytes of payload travel as one sealed frame.
+	msg := []byte("hi")
+	require.True(t, sender.Send(0x01, msg))
+	select {
+	case got := <-received:
+		require.Equal(t, msg, got)
+	case <-time.After(5 * time.Second):
+		t.Fatal("message not received")
+	}
+
+	// The monitor publishes its byte count on a sample boundary, so poll for
+	// it. The count is compared with a lower bound and a divisor, not with an
+	// exact value: how many frames a message takes depends on when the sender
+	// flushes.
+	var counted int64
+	require.Eventually(t, func() bool {
+		counted = receiver.Status().RecvMonitor.Bytes
+		return counted >= sealedFrameSize
+	}, 5*time.Second, 20*time.Millisecond, "the receive monitor counted less than one sealed frame")
+	require.Zero(t, counted%sealedFrameSize, "the receive monitor counts whole sealed frames, got %d bytes", counted)
+}
+
+// A running MConnection is stopped by an empty frame. Before the check in
+// SecretConnection.Read it stayed inside one ReadMsg, reading frame after
+// frame without ever charging the receive monitor.
+func TestMConnectionStopsOnZeroChunk(t *testing.T) {
+	// One whole packet, as the sender would put it on the stream.
+	var packetBuf bytes.Buffer
+	_, err := protoio.NewDelimitedWriter(&packetBuf).WriteMsg(mustWrapPacket(&tmp2p.PacketMsg{
+		ChannelID: 0x01,
+		EOF:       true,
+		Data:      make([]byte, 100),
+	}))
+	require.NoError(t, err)
+	packet := packetBuf.Bytes()
+
+	testCases := []struct {
+		name string
+		// prefix is sent as an honest frame before the empty one.
+		prefix []byte
+	}{
+		{name: "at a packet boundary"},
+		// The length prefix is read, the body is not complete yet. Only the
+		// check in SecretConnection.Read ends this case: io.ReadFull keeps
+		// calling a reader that returns (0, nil).
+		{name: "inside a packet", prefix: packet[:len(packet)/2]},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			foo, bar := makeSecretNetConnPair(t)
+			t.Cleanup(func() { _ = foo.Close() })
+
+			errCh := make(chan any, 1)
+			receiver := NewMConnectionWithConfig(
+				bar,
+				[]*ChannelDescriptor{{ID: 0x01, Priority: 1, SendQueueCapacity: 1}},
+				func(byte, []byte) {},
+				func(r any) { errCh <- r },
+				DefaultMConnConfig(),
+			)
+			receiver.SetLogger(log.TestingLogger())
+			require.NoError(t, receiver.Start())
+			t.Cleanup(stopAll(t, receiver))
+
+			if len(tc.prefix) > 0 {
+				_, err := foo.Write(tc.prefix)
+				require.NoError(t, err)
+			}
+			require.NoError(t, writeZeroChunk(foo))
+			select {
+			case r := <-errCh:
+				err, ok := r.(error)
+				require.True(t, ok, "onError got %T: %v", r, r)
+				require.ErrorContains(t, err, "chunkLength is zero")
+			case <-time.After(5 * time.Second):
+				t.Fatal("an empty frame did not stop the connection")
+			}
+			require.False(t, receiver.IsRunning())
+		})
 	}
 }

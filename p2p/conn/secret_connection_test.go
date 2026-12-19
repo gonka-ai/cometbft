@@ -2,6 +2,7 @@ package conn
 
 import (
 	"bufio"
+	"encoding/binary"
 	"encoding/hex"
 	"flag"
 	"fmt"
@@ -458,4 +459,64 @@ func BenchmarkReadSecretConnection(b *testing.B) {
 		}
 	}
 	b.StopTimer()
+}
+
+// writeZeroChunk sends one sealed frame whose chunk length is 0. Write never
+// produces such a frame, so the test builds it from the send state.
+func writeZeroChunk(sc *SecretConnection) error {
+	sc.sendMtx.Lock()
+	defer sc.sendMtx.Unlock()
+	binary.LittleEndian.PutUint32(sc.sendFrame, 0)
+	sc.sendAead.Seal(sc.sendSealedFrame[:0], sc.sendNonce[:], sc.sendFrame, nil)
+	incrNonce(sc.sendNonce)
+	if _, err := sc.connWriter.Write(sc.sendSealedFrame); err != nil {
+		return err
+	}
+	return sc.connWriter.Flush()
+}
+
+func TestSecretConnectionReadRejectsZeroChunk(t *testing.T) {
+	foo, bar := makeSecretConnPair(t)
+	t.Cleanup(func() {
+		_ = foo.Close()
+		_ = bar.Close()
+	})
+
+	errCh := make(chan error, 1)
+	go func() {
+		buf := make([]byte, dataMaxSize)
+		_, err := bar.Read(buf)
+		errCh <- err
+	}()
+	require.NoError(t, writeZeroChunk(foo))
+	require.ErrorContains(t, <-errCh, "chunkLength is zero")
+}
+
+func TestSecretConnectionRecvMeterChargesSealedFrame(t *testing.T) {
+	foo, bar := makeSecretConnPair(t)
+	t.Cleanup(func() {
+		_ = foo.Close()
+		_ = bar.Close()
+	})
+
+	var got int
+	bar.SetRecvMeter(func(n int) { got += n })
+	errCh := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 2)
+		n, err := bar.Read(buf)
+		if err != nil {
+			errCh <- err
+			return
+		}
+		if n != 2 || string(buf) != "hi" {
+			errCh <- fmt.Errorf("read %q (%d)", buf[:n], n)
+			return
+		}
+		errCh <- nil
+	}()
+	_, err := foo.Write([]byte("hi"))
+	require.NoError(t, err)
+	require.NoError(t, <-errCh)
+	require.Equal(t, totalFrameSize+aeadSizeOverhead, got)
 }

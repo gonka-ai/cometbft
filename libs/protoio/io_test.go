@@ -179,3 +179,21 @@ func TestShort(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, varintLen+len(bz), n)
 }
+
+// stallAfterCont returns one varint-continuation byte, then (0, nil).
+type stallAfterCont struct{ n int }
+
+func (s *stallAfterCont) Read(p []byte) (int, error) {
+	s.n++
+	if s.n == 1 {
+		p[0] = 0x80
+		return 1, nil
+	}
+	return 0, nil
+}
+
+func TestReadMsgZeroProgress(t *testing.T) {
+	r := protoio.NewDelimitedReader(&stallAfterCont{}, 1024)
+	_, err := r.ReadMsg(&test.NinOptNative{})
+	require.ErrorIs(t, err, io.ErrNoProgress)
+}
