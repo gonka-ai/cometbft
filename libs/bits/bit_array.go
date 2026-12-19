@@ -72,7 +72,7 @@ func (bA *BitArray) GetIndex(i int) bool {
 }
 
 func (bA *BitArray) getIndex(i int) bool {
-	if i >= bA.Bits {
+	if i < 0 || i >= bA.Bits {
 		return false
 	}
 	return bA.Elems[i/64]&(uint64(1)<<uint(i%64)) > 0
@@ -90,7 +90,7 @@ func (bA *BitArray) SetIndex(i int, v bool) bool {
 }
 
 func (bA *BitArray) setIndex(i int, v bool) bool {
-	if i >= bA.Bits || i/64 >= len(bA.Elems) {
+	if i < 0 || i >= bA.Bits || i/64 >= len(bA.Elems) {
 		return false
 	}
 	if v {
@@ -507,6 +507,9 @@ func (bA *BitArray) FromProto(protoBitArray *cmtprotobits.BitArray) {
 func (bA *BitArray) ValidateBasic() error {
 	if bA == nil {
 		return nil
+	}
+	if bA.Bits < 0 {
+		return fmt.Errorf("negative Bits: %d", bA.Bits)
 	}
 
 	expectedElems := numElements(bA.Size())

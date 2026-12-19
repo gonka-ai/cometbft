@@ -360,6 +360,11 @@ func (conR *Reactor) Receive(e p2p.Envelope) {
 		}
 		switch msg := msg.(type) {
 		case *VoteMessage:
+			// No vote exists for a height below the initial height. Drop it
+			// before it is queued, so it is never written to the WAL.
+			if msg.Vote.Height < conR.initialHeight.Load() {
+				return
+			}
 			rs := conR.getRoundState()
 
 			height, valSize, lastCommitSize := rs.Height, rs.Validators.Size(), rs.LastCommit.Size()
@@ -1964,6 +1969,9 @@ type VoteSetBitsMessage struct {
 func (m *VoteSetBitsMessage) ValidateBasic() error {
 	if m.Height < 0 {
 		return cmterrors.ErrNegativeField{Field: "Height"}
+	}
+	if m.Round < 0 {
+		return cmterrors.ErrNegativeField{Field: "Round"}
 	}
 	if !types.IsVoteTypeValid(m.Type) {
 		return cmterrors.ErrInvalidField{Field: "Type"}

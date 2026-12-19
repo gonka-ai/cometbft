@@ -55,6 +55,45 @@ func TestPeerCatchupRounds(t *testing.T) {
 	}
 }
 
+func TestInvalidVoteDoesNotCreateCatchupRound(t *testing.T) {
+	valSet, privVals := types.RandValidatorSet(10, 1)
+	hvs := NewExtendedHeightVoteSet(test.DefaultTestChainID, 1, valSet)
+
+	vote := makeVoteHR(1, 0, 999, privVals)
+	vote.Signature[0] ^= 0xff
+	added, err := hvs.AddVote(vote, "peer1", true)
+	require.False(t, added)
+	require.ErrorIs(t, err, types.ErrVoteInvalidSignature)
+	require.Nil(t, hvs.Prevotes(999))
+
+	// The rejected vote did not use up one of the peer's two catchup rounds.
+	for _, round := range []int32{1000, 1001} {
+		added, err = hvs.AddVote(makeVoteHR(1, 0, round, privVals), "peer1", true)
+		require.NoError(t, err)
+		require.True(t, added)
+	}
+}
+
+// A peer that already has its two catchup rounds gets the unwanted-round error
+// for any further round, as before, and no signature is checked for it.
+func TestUnwantedRoundIsRejectedBeforeTheSignatureCheck(t *testing.T) {
+	valSet, privVals := types.RandValidatorSet(10, 1)
+	hvs := NewExtendedHeightVoteSet(test.DefaultTestChainID, 1, valSet)
+
+	for _, round := range []int32{999, 1000} {
+		added, err := hvs.AddVote(makeVoteHR(1, 0, round, privVals), "peer1", true)
+		require.NoError(t, err)
+		require.True(t, added)
+	}
+
+	vote := makeVoteHR(1, 0, 1001, privVals)
+	vote.Signature[0] ^= 0xff
+	added, err := hvs.AddVote(vote, "peer1", true)
+	require.False(t, added)
+	require.Equal(t, ErrGotVoteFromUnwantedRound, err)
+	require.Nil(t, hvs.Prevotes(1001))
+}
+
 func TestInconsistentExtensionData(t *testing.T) {
 	valSet, privVals := types.RandValidatorSet(10, 1)
 

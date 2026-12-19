@@ -2186,8 +2186,9 @@ func (cs *State) addVote(vote *types.Vote, peerID p2p.ID) (added bool, err error
 	// A precommit for the previous height?
 	// These come in while we wait timeoutCommit
 	if vote.Height+1 == cs.Height && vote.Type == cmtproto.PrecommitType {
-		if cs.Step != cstypes.RoundStepNewHeight {
-			// Late precommit at prior height is ignored
+		// The first height has no previous commit. A precommit for
+		// InitialHeight-1 must not touch a nil LastCommit.
+		if cs.Step != cstypes.RoundStepNewHeight || cs.LastCommit == nil || cs.Height <= cs.state.InitialHeight {
 			cs.Logger.Debug("precommit vote came in after commit timeout and has been ignored", "vote", vote)
 			return added, err
 		}

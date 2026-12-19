@@ -139,15 +139,24 @@ func (hvs *HeightVoteSet) AddVote(vote *types.Vote, peerID p2p.ID, extEnabled bo
 	}
 	voteSet := hvs.getVoteSet(vote.Round, vote.Type)
 	if voteSet == nil {
-		if rndz := hvs.peerCatchupRounds[peerID]; len(rndz) < 2 {
-			hvs.addRound(vote.Round)
-			voteSet = hvs.getVoteSet(vote.Round, vote.Type)
-			hvs.peerCatchupRounds[peerID] = append(rndz, vote.Round)
-		} else {
+		rndz := hvs.peerCatchupRounds[peerID]
+		if len(rndz) >= 2 {
 			// punish peer
 			err = ErrGotVoteFromUnwantedRound
 			return
 		}
+		// A round is allocated only after the vote is signed by a validator.
+		// An invalid vote must not pin a prevote and precommit set.
+		val, verr := types.CheckVote(hvs.height, vote.Round, vote.Type, hvs.valSet, vote)
+		if verr != nil {
+			return false, verr
+		}
+		if err = types.CheckVoteSignature(hvs.chainID, hvs.extensionsEnabled, vote, val.PubKey); err != nil {
+			return false, err
+		}
+		hvs.addRound(vote.Round)
+		voteSet = hvs.getVoteSet(vote.Round, vote.Type)
+		hvs.peerCatchupRounds[peerID] = append(rndz, vote.Round)
 	}
 	added, err = voteSet.AddVote(vote)
 	return

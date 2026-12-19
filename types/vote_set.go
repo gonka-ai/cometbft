@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/cometbft/cometbft/crypto"
 	"github.com/cometbft/cometbft/libs/bits"
 	cmtjson "github.com/cometbft/cometbft/libs/json"
 	cmtsync "github.com/cometbft/cometbft/libs/sync"
@@ -166,46 +167,86 @@ func (voteSet *VoteSet) AddVote(vote *Vote) (added bool, err error) {
 	return voteSet.addVote(vote)
 }
 
-// NOTE: Validates as much as possible before attempting to verify the signature.
-func (voteSet *VoteSet) addVote(vote *Vote) (added bool, err error) {
+// CheckVote confirms the vote names a validator in valSet for this height, round,
+// and type. The signature is checked separately so a duplicate can be recognized
+// before a second signature verification.
+func CheckVote(
+	height int64,
+	round int32,
+	signedMsgType cmtproto.SignedMsgType,
+	valSet *ValidatorSet,
+	vote *Vote,
+) (*Validator, error) {
 	if vote == nil {
-		return false, ErrVoteNil
+		return nil, ErrVoteNil
 	}
 	valIndex := vote.ValidatorIndex
 	valAddr := vote.ValidatorAddress
-	blockKey := vote.BlockID.Key()
 
 	// Ensure that validator index was set
 	if valIndex < 0 {
-		return false, fmt.Errorf("index < 0: %w", ErrVoteInvalidValidatorIndex)
+		return nil, fmt.Errorf("index < 0: %w", ErrVoteInvalidValidatorIndex)
 	} else if len(valAddr) == 0 {
-		return false, fmt.Errorf("empty address: %w", ErrVoteInvalidValidatorAddress)
+		return nil, fmt.Errorf("empty address: %w", ErrVoteInvalidValidatorAddress)
 	}
 
 	// Make sure the step matches.
-	if (vote.Height != voteSet.height) ||
-		(vote.Round != voteSet.round) ||
-		(vote.Type != voteSet.signedMsgType) {
-		return false, fmt.Errorf("expected %d/%d/%d, but got %d/%d/%d: %w",
-			voteSet.height, voteSet.round, voteSet.signedMsgType,
+	if (vote.Height != height) ||
+		(vote.Round != round) ||
+		(vote.Type != signedMsgType) {
+		return nil, fmt.Errorf("expected %d/%d/%d, but got %d/%d/%d: %w",
+			height, round, signedMsgType,
 			vote.Height, vote.Round, vote.Type, ErrVoteUnexpectedStep)
 	}
 
 	// Ensure that signer is a validator.
-	lookupAddr, val := voteSet.valSet.GetByIndex(valIndex)
+	lookupAddr, val := valSet.GetByIndex(valIndex)
 	if val == nil {
-		return false, fmt.Errorf(
+		return nil, fmt.Errorf(
 			"cannot find validator %d in valSet of size %d: %w",
-			valIndex, voteSet.valSet.Size(), ErrVoteInvalidValidatorIndex)
+			valIndex, valSet.Size(), ErrVoteInvalidValidatorIndex)
 	}
 
 	// Ensure that the signer has the right address.
 	if !bytes.Equal(valAddr, lookupAddr) {
-		return false, fmt.Errorf(
+		return nil, fmt.Errorf(
 			"vote.ValidatorAddress (%X) does not match address (%X) for vote.ValidatorIndex (%d)\n"+
 				"Ensure the genesis file is correct across all validators: %w",
 			valAddr, lookupAddr, valIndex, ErrVoteInvalidValidatorAddress)
 	}
+	return val, nil
+}
+
+// CheckVoteSignature verifies the vote's signature against pubKey. With
+// extensions enabled the extension signature is verified as well; with
+// extensions disabled the vote must carry no extension data.
+func CheckVoteSignature(chainID string, extensionsEnabled bool, vote *Vote, pubKey crypto.PubKey) error {
+	if extensionsEnabled {
+		if err := vote.VerifyVoteAndExtension(chainID, pubKey); err != nil {
+			return fmt.Errorf("failed to verify extended vote with ChainID %s and PubKey %s: %w", chainID, pubKey, err)
+		}
+		return nil
+	}
+	if err := vote.Verify(chainID, pubKey); err != nil {
+		return fmt.Errorf("failed to verify vote with ChainID %s and PubKey %s: %w", chainID, pubKey, err)
+	}
+	if len(vote.ExtensionSignature) > 0 || len(vote.Extension) > 0 {
+		return fmt.Errorf("unexpected vote extension data present in vote; ext_len %d, sig_len %d",
+			len(vote.Extension),
+			len(vote.ExtensionSignature),
+		)
+	}
+	return nil
+}
+
+// NOTE: Validates as much as possible before attempting to verify the signature.
+func (voteSet *VoteSet) addVote(vote *Vote) (added bool, err error) {
+	val, err := CheckVote(voteSet.height, voteSet.round, voteSet.signedMsgType, voteSet.valSet, vote)
+	if err != nil {
+		return false, err
+	}
+	valIndex := vote.ValidatorIndex
+	blockKey := vote.BlockID.Key()
 
 	// If we already know of this vote, return false.
 	if existing, ok := voteSet.getVote(valIndex, blockKey, &vote.BlockID); ok {
@@ -216,20 +257,8 @@ func (voteSet *VoteSet) addVote(vote *Vote) (added bool, err error) {
 	}
 
 	// Check signature.
-	if voteSet.extensionsEnabled {
-		if err := vote.VerifyVoteAndExtension(voteSet.chainID, val.PubKey); err != nil {
-			return false, fmt.Errorf("failed to verify extended vote with ChainID %s and PubKey %s: %w", voteSet.chainID, val.PubKey, err)
-		}
-	} else {
-		if err := vote.Verify(voteSet.chainID, val.PubKey); err != nil {
-			return false, fmt.Errorf("failed to verify vote with ChainID %s and PubKey %s: %w", voteSet.chainID, val.PubKey, err)
-		}
-		if len(vote.ExtensionSignature) > 0 || len(vote.Extension) > 0 {
-			return false, fmt.Errorf("unexpected vote extension data present in vote; ext_len %d, sig_len %d",
-				len(vote.Extension),
-				len(vote.ExtensionSignature),
-			)
-		}
+	if err := CheckVoteSignature(voteSet.chainID, voteSet.extensionsEnabled, vote, val.PubKey); err != nil {
+		return false, err
 	}
 
 	// Add vote and get conflicting vote if any.
