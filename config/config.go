@@ -648,6 +648,14 @@ type P2PConfig struct {
 	// Rate at which packets can be received, in bytes/second
 	RecvRate int64 `mapstructure:"recv_rate"`
 
+	// How long an incomplete message may sit in a receive buffer.
+	// Zero derives the deadline from RecvRate and the largest channel:
+	// at least 60s, otherwise twice the time to receive that channel.
+	RecvAssembleTimeout time.Duration `mapstructure:"recv_assemble_timeout"`
+
+	// Cap on parked incomplete receive bytes across all peers. Zero uses 1 GiB.
+	MaxPendingRecvBytes int64 `mapstructure:"max_pending_recv_bytes"`
+
 	// Set true to enable the peer-exchange reactor
 	PexReactor bool `mapstructure:"pex"`
 
@@ -766,6 +774,8 @@ func DefaultP2PConfig() *P2PConfig {
 		MaxPacketMsgPayloadSize:      1024,    // 1 kB
 		SendRate:                     5120000, // 5 mB/s
 		RecvRate:                     5120000, // 5 mB/s
+		RecvAssembleTimeout:          0,
+		MaxPendingRecvBytes:          0,
 		PexReactor:                   true,
 		LibP2PConfig:                 DefaultLibP2PConfig(),
 		SeedMode:                     false,
@@ -814,6 +824,12 @@ func (cfg *P2PConfig) ValidateBasic() error {
 	}
 	if cfg.RecvRate < 0 {
 		return cmterrors.ErrNegativeField{Field: "recv_rate"}
+	}
+	if cfg.RecvAssembleTimeout < 0 {
+		return cmterrors.ErrNegativeField{Field: "recv_assemble_timeout"}
+	}
+	if cfg.MaxPendingRecvBytes < 0 {
+		return cmterrors.ErrNegativeField{Field: "max_pending_recv_bytes"}
 	}
 	if cfg.LibP2PEnabled() {
 		return cfg.LibP2PConfig.ValidateBasic()

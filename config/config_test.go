@@ -107,6 +107,8 @@ func TestP2PConfigValidateBasic(t *testing.T) {
 		"MaxPacketMsgPayloadSize",
 		"SendRate",
 		"RecvRate",
+		"RecvAssembleTimeout",
+		"MaxPendingRecvBytes",
 	}
 
 	for _, fieldName := range fieldsToTest {

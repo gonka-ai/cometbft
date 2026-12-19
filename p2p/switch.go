@@ -41,6 +41,11 @@ func MConnConfig(cfg *config.P2PConfig) conn.MConnConfig {
 	mConfig.SendRate = cfg.SendRate
 	mConfig.RecvRate = cfg.RecvRate
 	mConfig.MaxPacketMsgPayloadSize = cfg.MaxPacketMsgPayloadSize
+	mConfig.RecvAssembleTimeout = cfg.RecvAssembleTimeout
+	mConfig.MaxPendingRecvBytes = cfg.MaxPendingRecvBytes
+	mConfig.MaxNumInboundPeers = cfg.MaxNumInboundPeers
+	mConfig.MaxNumOutboundPeers = cfg.MaxNumOutboundPeers
+	mConfig.RecvBudget = conn.NewRecvBudget(cfg.MaxPendingRecvBytes)
 	mConfig.TestFuzz = cfg.TestFuzz
 	mConfig.TestFuzzConfig = cfg.TestFuzzConfig
 	return mConfig
@@ -695,13 +700,14 @@ func (sw *Switch) Log() log.Logger {
 func (sw *Switch) acceptRoutine() {
 	for {
 		p, err := sw.transport.Accept(peerConfig{
-			chDescs:       sw.chDescs,
-			onPeerError:   sw.StopPeerForError,
-			reactorsByCh:  sw.reactorsByCh,
-			msgTypeByChID: sw.msgTypeByChID,
-			metrics:       sw.metrics,
-			mlc:           sw.mlc,
-			isPersistent:  sw.IsPeerPersistent,
+			chDescs:         sw.chDescs,
+			onPeerError:     sw.StopPeerForError,
+			reactorsByCh:    sw.reactorsByCh,
+			msgTypeByChID:   sw.msgTypeByChID,
+			metrics:         sw.metrics,
+			mlc:             sw.mlc,
+			isPersistent:    sw.IsPeerPersistent,
+			isUnconditional: sw.IsPeerUnconditional,
 		})
 		if err != nil {
 			switch err := err.(type) {
@@ -800,13 +806,14 @@ func (sw *Switch) addOutboundPeerWithConfig(
 	}
 
 	p, err := sw.transport.Dial(*addr, peerConfig{
-		chDescs:       sw.chDescs,
-		onPeerError:   sw.StopPeerForError,
-		isPersistent:  sw.IsPeerPersistent,
-		reactorsByCh:  sw.reactorsByCh,
-		msgTypeByChID: sw.msgTypeByChID,
-		metrics:       sw.metrics,
-		mlc:           sw.mlc,
+		chDescs:         sw.chDescs,
+		onPeerError:     sw.StopPeerForError,
+		isPersistent:    sw.IsPeerPersistent,
+		isUnconditional: sw.IsPeerUnconditional,
+		reactorsByCh:    sw.reactorsByCh,
+		msgTypeByChID:   sw.msgTypeByChID,
+		metrics:         sw.metrics,
+		mlc:             sw.mlc,
 	})
 	if err != nil {
 		if e, ok := err.(ErrRejected); ok {

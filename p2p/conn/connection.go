@@ -9,6 +9,7 @@ import (
 	"net"
 	"reflect"
 	"runtime/debug"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -45,7 +46,19 @@ const (
 	defaultSendTimeout         = 10 * time.Second
 	defaultPingInterval        = 60 * time.Second
 	defaultPongTimeout         = 45 * time.Second
+
+	// Minimum time an incomplete message may sit in Channel.recving.
+	// A zero config value uses the larger of this and twice the transfer time
+	// of the largest channel at RecvRate.
+	defaultRecvAssembleTimeout = 60 * time.Second
+
+	// Default shared cap when max_pending_recv_bytes is zero.
+	defaultMaxPendingRecvBytes = 1 << 30
 )
+
+// errEvictedForRecvBudget stops a connection so its incomplete buffer can be
+// reused by another peer.
+var errEvictedForRecvBudget = errors.New("evicted to free in-flight receive budget")
 
 type (
 	receiveCbFunc func(chID byte, msgBytes []byte)
@@ -97,6 +110,18 @@ type MConnection struct {
 	errored     uint32
 	config      MConnConfig
 
+	// Max bytes this connection may hold in Channel.recving at once
+	// (largest channel + next-largest channel + one packet).
+	recvByteBudget int
+
+	// budget is the shared cap owned by the switch. Nil means this connection
+	// only enforces recvByteBudget.
+	budget    *RecvBudget
+	condemned bool
+
+	assembleMtx   sync.Mutex
+	assembleTimer *time.Timer
+
 	// Closing quitSendRoutine will cause the sendRoutine to eventually quit.
 	// doneSendRoutine is closed when the sendRoutine actually quits.
 	quitSendRoutine chan struct{}
@@ -139,6 +164,22 @@ type MConnConfig struct {
 
 	// Maximum wait time for pongs
 	PongTimeout time.Duration `mapstructure:"pong_timeout"`
+
+	// How long an incomplete message may sit in Channel.recving.
+	// Zero derives the deadline from RecvRate and the largest channel.
+	RecvAssembleTimeout time.Duration `mapstructure:"recv_assemble_timeout"`
+
+	// Shared cap on incomplete receive buffers. Zero uses defaultMaxPendingRecvBytes.
+	MaxPendingRecvBytes int64
+	MaxNumInboundPeers  int
+	MaxNumOutboundPeers int
+	RecvBudget          *RecvBudget
+
+	// Optional per-channel cap once a message grows past one packet. Zero means no extra limit.
+	RecvMsgLimit func(chID byte) int
+
+	// Outbound, persistent, and unconditional peers are not evicted by an inbound peer.
+	RecvProtected bool
 
 	// Fuzz connection
 	TestFuzz       bool                   `mapstructure:"test_fuzz"`
@@ -209,6 +250,11 @@ func NewMConnectionWithConfig(
 	}
 	mconn.channels = channels
 	mconn.channelsIdx = channelsIdx
+	mconn.recvByteBudget = recvByteBudget(channels, config.MaxPacketMsgPayloadSize)
+	if config.RecvBudget != nil {
+		mconn.budget = config.RecvBudget
+		mconn.budget.ensureLimit()
+	}
 	if sc, ok := conn.(*SecretConnection); ok {
 		sc.SetRecvMeter(mconn.meterSealedRecv)
 		mconn.recvOnWire = true
@@ -267,6 +313,7 @@ func (c *MConnection) stopServices() (alreadyStopped bool) {
 	default:
 	}
 
+	c.cancelAssembleTimer()
 	c.BaseService.OnStop()
 	c.flushTimer.Stop()
 	c.pingTimer.Stop()
@@ -590,6 +637,139 @@ func (c *MConnection) sendPacketMsgOnChannel(w protoio.Writer, sendChannel *Chan
 	return n, false
 }
 
+// recvByteBudget allows one full message on the largest channel and one on the
+// next-largest, plus a single packet so a third channel can interleave.
+func recvByteBudget(channels []*Channel, packetPayload int) int {
+	first, second := 0, 0
+	for _, ch := range channels {
+		capn := ch.desc.RecvMessageCapacity
+		if capn > first {
+			second = first
+			first = capn
+		} else if capn > second {
+			second = capn
+		}
+	}
+	if packetPayload < 0 {
+		packetPayload = 0
+	}
+	return first + second + packetPayload
+}
+
+func largestRecvCapacity(channels []*Channel) int {
+	n := 0
+	for _, ch := range channels {
+		if ch.desc.RecvMessageCapacity > n {
+			n = ch.desc.RecvMessageCapacity
+		}
+	}
+	return n
+}
+
+func assembleTimeoutFor(largest int, recvRate int64) time.Duration {
+	if recvRate <= 0 || largest <= 0 {
+		return defaultRecvAssembleTimeout
+	}
+	// Twice the time to receive the largest channel at recvRate.
+	d := time.Duration(int64(largest)*2) * time.Second / time.Duration(recvRate)
+	if d < defaultRecvAssembleTimeout {
+		return defaultRecvAssembleTimeout
+	}
+	return d
+}
+
+func (c *MConnection) recvAssembleTimeout() time.Duration {
+	if c.config.RecvAssembleTimeout > 0 {
+		return c.config.RecvAssembleTimeout
+	}
+	return assembleTimeoutFor(largestRecvCapacity(c.channels), c.config.RecvRate)
+}
+
+func (c *MConnection) recvFloor() int {
+	if c.config.MaxPacketMsgPayloadSize > 0 {
+		return c.config.MaxPacketMsgPayloadSize
+	}
+	return 0
+}
+
+func (c *MConnection) accounted() int {
+	n := 0
+	for _, ch := range c.channels {
+		n += ch.recvAccounted
+	}
+	return n
+}
+
+// sharedUsage is the capacity this connection holds above its reserved floor.
+func (c *MConnection) sharedUsage() int {
+	return sharedAmount(c.accounted(), c.recvFloor())
+}
+
+func (c *MConnection) refreshAssembleTimer() {
+	if !c.IsRunning() {
+		return
+	}
+	var earliest time.Time
+	for _, ch := range c.channels {
+		if ch.recvStarted.IsZero() {
+			continue
+		}
+		deadline := ch.recvStarted.Add(c.recvAssembleTimeout())
+		if earliest.IsZero() || deadline.Before(earliest) {
+			earliest = deadline
+		}
+	}
+	c.assembleMtx.Lock()
+	defer c.assembleMtx.Unlock()
+	if c.assembleTimer != nil {
+		c.assembleTimer.Stop()
+		c.assembleTimer = nil
+	}
+	if earliest.IsZero() {
+		return
+	}
+	wait := time.Until(earliest)
+	if wait < 0 {
+		wait = 0
+	}
+	c.assembleTimer = time.AfterFunc(wait, func() {
+		c.stopForError(fmt.Errorf("incomplete message exceeded assemble timeout %s", c.recvAssembleTimeout()))
+	})
+}
+
+func (c *MConnection) cancelAssembleTimer() {
+	c.assembleMtx.Lock()
+	defer c.assembleMtx.Unlock()
+	if c.assembleTimer != nil {
+		c.assembleTimer.Stop()
+		c.assembleTimer = nil
+	}
+}
+
+func (c *MConnection) incompleteRecvExpired() error {
+	for _, ch := range c.channels {
+		if err := ch.incompleteExpired(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *MConnection) releaseAllRecv() {
+	c.cancelAssembleTimer()
+	if c.budget != nil {
+		c.budget.forget(c)
+	} else {
+		for _, ch := range c.channels {
+			ch.recvAccounted = 0
+		}
+	}
+	for _, ch := range c.channels {
+		ch.recving = nil
+		ch.recvStarted = time.Time{}
+	}
+}
+
 // meterSealedRecv charges RecvRate for one ciphertext frame.
 func (c *MConnection) meterSealedRecv(n int) {
 	if n <= 0 {
@@ -604,6 +784,7 @@ func (c *MConnection) meterSealedRecv(n int) {
 // Blocks depending on how the connection is throttled.
 // Otherwise, it never blocks.
 func (c *MConnection) recvRoutine() {
+	defer c.releaseAllRecv()
 	defer c._recover()
 
 	protoReader := protoio.NewDelimitedReader(c.bufConnReader, c._maxPacketMsgSize)
@@ -658,6 +839,12 @@ FOR_LOOP:
 			break FOR_LOOP
 		}
 
+		if err := c.incompleteRecvExpired(); err != nil {
+			c.Logger.Debug("Connection failed @ recvRoutine", "conn", c, "err", err)
+			c.stopForError(err)
+			break FOR_LOOP
+		}
+
 		// Read more depending on packet type.
 		switch pkt := packet.Sum.(type) {
 		case *tmp2p.Packet_PacketPing:
@@ -698,6 +885,8 @@ FOR_LOOP:
 				c.Logger.Debug("Received bytes", "chID", channelID, "msgBytes", msgBytes)
 				// NOTE: This means the reactor.Receive runs in the same thread as the p2p recv routine
 				c.onReceive(channelID, msgBytes)
+				// Drop the channel's claim on those bytes now that Receive has returned.
+				channel.releaseRecvAccounted()
 			}
 		default:
 			err := fmt.Errorf("unknown message type %v", reflect.TypeOf(packet))
@@ -803,7 +992,17 @@ type Channel struct {
 	sendQueueSize int32 // atomic.
 	recving       []byte
 	sending       []byte
-	recentlySent  int64 // exponential moving average
+
+	// recvAccounted is the capacity charged for the in-flight buffer,
+	// including a completed message until onReceive returns.
+	recvAccounted int
+	// Start of the current incomplete message. Zero after EOF. Written under RecvBudget.mu.
+	incompleteSince time.Time
+	// recvStarted is when the current incomplete message received its first byte.
+	recvStarted time.Time
+	// Cached RecvMsgLimit: 0 not asked, -1 no extra limit, otherwise the cap.
+	recvLimit    int
+	recentlySent int64 // exponential moving average
 
 	nextPacketMsg           *tmp2p.PacketMsg
 	nextP2pWrapperPacketMsg *tmp2p.Packet_PacketMsg
@@ -921,22 +1120,157 @@ func (ch *Channel) writePacketMsgTo(w protoio.Writer) (n int, err error) {
 // Not goroutine-safe
 func (ch *Channel) recvPacketMsg(packet tmp2p.PacketMsg) ([]byte, error) {
 	ch.Logger.Debug("Read PacketMsg", "conn", ch.conn, "packet", packet)
+	// Honest nextPacketMsg never emits an empty non-EOF packet. Those frames
+	// allocate without ever reaching onReceive.
+	if len(packet.Data) == 0 && !packet.EOF {
+		return nil, fmt.Errorf("empty non-EOF packet on channel %X", ch.desc.ID)
+	}
+	if err := ch.incompleteExpired(); err != nil {
+		return nil, err
+	}
 	recvCap, recvReceived := ch.desc.RecvMessageCapacity, len(ch.recving)+len(packet.Data)
 	if recvCap < recvReceived {
 		return nil, fmt.Errorf("received message exceeds available capacity: %v < %v", recvCap, recvReceived)
 	}
-	ch.recving = append(ch.recving, packet.Data...)
+	if err := ch.enforceRecvLimit(len(packet.Data)); err != nil {
+		return nil, err
+	}
+	startIncomplete := len(ch.recving) == 0 && len(packet.Data) > 0 && !packet.EOF
+	newCap := ch.grownCap(len(packet.Data))
+	if err := ch.reserveRecv(newCap, startIncomplete, packet.EOF); err != nil {
+		return nil, err
+	}
+	if startIncomplete {
+		ch.recvStarted = time.Now()
+	}
+	ch.appendRecv(packet.Data)
 	if packet.EOF {
 		msgBytes := ch.recving
-
-		// clear the slice without re-allocating.
-		// http://stackoverflow.com/questions/16971741/how-do-you-clear-a-slice-in-go
-		//   suggests this could be a memory leak, but we might as well keep the memory for the channel until it closes,
-		//	at which point the recving slice stops being used and should be garbage collected
-		ch.recving = ch.recving[:0] // make([]byte, 0, ch.desc.RecvBufferCapacity)
+		hadDeadline := !ch.recvStarted.IsZero()
+		if cap(ch.recving) > ch.desc.RecvBufferCapacity {
+			// Drop the grown backing array. The byte claim stays until onReceive returns.
+			ch.recving = make([]byte, 0, ch.desc.RecvBufferCapacity)
+		} else {
+			// The buffer never grew past the channel's own size, so there is
+			// nothing to give back. Keep it, as before the fix: msgBytes shares
+			// it until the next packet on this channel, which this goroutine
+			// reads only after onReceive has returned.
+			ch.recving = ch.recving[:0]
+		}
+		ch.recvStarted = time.Time{}
+		ch.recvLimit = 0
+		if hadDeadline {
+			ch.conn.refreshAssembleTimer()
+		}
 		return msgBytes, nil
 	}
+	if startIncomplete {
+		ch.conn.refreshAssembleTimer()
+	}
 	return nil, nil
+}
+
+// enforceRecvLimit asks RecvMsgLimit once a message grows past one packet and
+// rejects the packet when the cached cap would be exceeded.
+func (ch *Channel) enforceRecvLimit(add int) error {
+	if ch.conn.config.RecvMsgLimit == nil || add <= 0 {
+		return nil
+	}
+	incoming := len(ch.recving) + add
+	packetMax := ch.maxPacketMsgPayloadSize
+	if packetMax <= 0 {
+		packetMax = defaultMaxPacketMsgPayloadSize
+	}
+	if ch.recvLimit == 0 && incoming > packetMax {
+		limit := ch.conn.config.RecvMsgLimit(ch.desc.ID)
+		if limit <= 0 {
+			ch.recvLimit = -1
+		} else {
+			ch.recvLimit = limit
+		}
+	}
+	if ch.recvLimit > 0 && incoming > ch.recvLimit {
+		return fmt.Errorf("message on channel %X exceeds recv limit %d", ch.desc.ID, ch.recvLimit)
+	}
+	return nil
+}
+
+// grownCap is the capacity appendRecv will give recving after adding add bytes.
+func (ch *Channel) grownCap(add int) int {
+	if add <= 0 {
+		return cap(ch.recving)
+	}
+	need := len(ch.recving) + add
+	if cap(ch.recving) >= need {
+		return cap(ch.recving)
+	}
+	newCap := need
+	if grow := cap(ch.recving) * 2; grow > newCap {
+		newCap = grow
+	}
+	if maxCap := ch.desc.RecvMessageCapacity; maxCap > 0 && newCap > maxCap {
+		newCap = maxCap
+	}
+	if newCap < need {
+		newCap = need
+	}
+	return newCap
+}
+
+func (ch *Channel) appendRecv(data []byte) {
+	if len(data) == 0 {
+		return
+	}
+	newCap := ch.grownCap(len(data))
+	if cap(ch.recving) < newCap {
+		buf := make([]byte, len(ch.recving), newCap)
+		copy(buf, ch.recving)
+		ch.recving = buf
+	}
+	ch.recving = append(ch.recving, data...)
+}
+
+func (ch *Channel) incompleteExpired() error {
+	if ch.recvStarted.IsZero() {
+		return nil
+	}
+	timeout := ch.conn.recvAssembleTimeout()
+	if time.Since(ch.recvStarted) > timeout {
+		return fmt.Errorf("incomplete message on channel %X exceeded assemble timeout %s", ch.desc.ID, timeout)
+	}
+	return nil
+}
+
+func (ch *Channel) reserveRecv(newCap int, startIncomplete, completing bool) error {
+	if ch.conn.budget == nil {
+		if newCap <= ch.recvAccounted {
+			return nil
+		}
+		return ch.reserveUnshared(newCap)
+	}
+	victims, err := ch.conn.budget.reserve(ch, newCap, startIncomplete, completing)
+	for _, v := range victims {
+		v.stopForError(errEvictedForRecvBudget)
+	}
+	return err
+}
+
+func (ch *Channel) reserveUnshared(newCap int) error {
+	delta := newCap - ch.recvAccounted
+	inFlight := ch.conn.accounted()
+	if inFlight+delta > ch.conn.recvByteBudget {
+		return fmt.Errorf("peer exceeded in-flight receive budget: %d+%d > %d", inFlight, delta, ch.conn.recvByteBudget)
+	}
+	ch.recvAccounted = newCap
+	return nil
+}
+
+func (ch *Channel) releaseRecvAccounted() {
+	if ch.conn.budget == nil {
+		ch.recvAccounted = 0
+		return
+	}
+	ch.conn.budget.releaseChannel(ch)
 }
 
 // Call this periodically to update stats for throttling purposes.

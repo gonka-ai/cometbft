@@ -58,6 +58,11 @@ type MsgBytesFilter interface {
 	FilterMsgBytes(chID byte, src Peer, msgBytes []byte) error
 }
 
+// RecvMsgLimiter optionally caps an in-progress message. Zero means no extra limit.
+type RecvMsgLimiter interface {
+	MaxRecvMsgBytes(chID byte, src Peer) int
+}
+
 //--------------------------------------
 
 type BaseReactor struct {

@@ -345,6 +345,14 @@ send_rate = {{ .P2P.SendRate }}
 # Rate at which packets can be received, in bytes/second
 recv_rate = {{ .P2P.RecvRate }}
 
+# How long an incomplete message may sit in a receive buffer.
+# 0 derives the deadline from recv_rate and the largest channel
+# (at least 60s, otherwise twice the transfer time).
+recv_assemble_timeout = "{{ .P2P.RecvAssembleTimeout }}"
+
+# Cap on parked incomplete receive bytes across all peers. 0 uses 1 GiB.
+max_pending_recv_bytes = {{ .P2P.MaxPendingRecvBytes }}
+
 # Set true to enable the peer-exchange reactor
 pex = {{ .P2P.PexReactor }}
 

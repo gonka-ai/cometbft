@@ -49,11 +49,13 @@ type peerConfig struct {
 	// isPersistent allows you to set a function, which, given socket address
 	// (for outbound peers) OR self-reported address (for inbound peers), tells
 	// if the peer is persistent or not.
-	isPersistent  func(*NetAddress) bool
-	reactorsByCh  map[byte]Reactor
-	msgTypeByChID map[byte]proto.Message
-	metrics       *Metrics
-	mlc           *metricsLabelCache
+	isPersistent func(*NetAddress) bool
+	// isUnconditional reports peers that an inbound peer must not evict.
+	isUnconditional func(ID) bool
+	reactorsByCh    map[byte]Reactor
+	msgTypeByChID   map[byte]proto.Message
+	metrics         *Metrics
+	mlc             *metricsLabelCache
 }
 
 // Transport emits and connects to Peers. The implementation of Peer is left to
@@ -516,6 +518,11 @@ func (mt *MultiplexTransport) wrapPeer(
 		}
 	}
 
+	unconditional := false
+	if cfg.isUnconditional != nil {
+		unconditional = cfg.isUnconditional(ni.ID())
+	}
+
 	peerConn := newPeerConn(
 		cfg.outbound,
 		persistent,
@@ -523,9 +530,12 @@ func (mt *MultiplexTransport) wrapPeer(
 		socketAddr,
 	)
 
+	mConfig := mt.mConfig
+	mConfig.RecvProtected = cfg.outbound || persistent || unconditional
+
 	p := newPeer(
 		peerConn,
-		mt.mConfig,
+		mConfig,
 		ni,
 		cfg.reactorsByCh,
 		cfg.msgTypeByChID,

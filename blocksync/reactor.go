@@ -26,6 +26,9 @@ const (
 
 	defaultIntervalSwitchToConsensus = 1 * time.Second
 
+	// Largest blocksync message accepted from a peer with no outstanding block request.
+	unsolicitedBlocksyncMax = 1024
+
 	// Slightly above maxPendingRequestsPerPeer (20).
 	blocksyncSendQueueCapacity = 32
 
@@ -64,8 +67,11 @@ func (e peerError) Error() string {
 	return fmt.Sprintf("error with peer %v: %s", e.peerID, e.err.Error())
 }
 
-// Reactor implements MsgBytesFilter
-var _ p2p.MsgBytesFilter = (*Reactor)(nil)
+// Reactor implements MsgBytesFilter and RecvMsgLimiter.
+var (
+	_ p2p.MsgBytesFilter = (*Reactor)(nil)
+	_ p2p.RecvMsgLimiter = (*Reactor)(nil)
+)
 
 // Reactor handles long-term catchup syncing.
 type Reactor struct {
@@ -425,6 +431,24 @@ func (r *Reactor) FilterMsgBytes(chID byte, src p2p.Peer, msgBytes []byte) error
 	}
 
 	return nil
+}
+
+// MaxRecvMsgBytes implements p2p.RecvMsgLimiter. Full size only for a requested block or during the post-switch grace.
+func (r *Reactor) MaxRecvMsgBytes(chID byte, src p2p.Peer) int {
+	if chID != BlocksyncChannel {
+		return 0
+	}
+	if src != nil && r.pool != nil && r.enabled.Load() && r.pool.IsRunning() &&
+		r.pool.HasPendingRequestFrom(src.ID()) {
+		return 0
+	}
+	if r.pool != nil && !r.pool.IsRunning() {
+		stoppedAt := r.poolStoppedAt.Load()
+		if stoppedAt != 0 && time.Since(time.Unix(0, stoppedAt)) <= lateResponseGrace {
+			return 0
+		}
+	}
+	return unsolicitedBlocksyncMax
 }
 
 // validateMaxVotes validates that the number of commit signatures and extended

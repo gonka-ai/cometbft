@@ -1003,3 +1003,22 @@ func TestSwitchMsgBytesFilter(t *testing.T) {
 		return sw2.Peers().Size() == 0
 	}, 5*time.Second, 50*time.Millisecond)
 }
+
+func TestMConnConfigCopiesRecvLimits(t *testing.T) {
+	cfg := config.DefaultP2PConfig()
+	cfg.RecvAssembleTimeout = 90 * time.Second
+	cfg.MaxPendingRecvBytes = 123
+	mc := MConnConfig(cfg)
+	require.Equal(t, 90*time.Second, mc.RecvAssembleTimeout)
+	require.Equal(t, int64(123), mc.MaxPendingRecvBytes)
+	require.Equal(t, cfg.MaxNumInboundPeers, mc.MaxNumInboundPeers)
+	require.Equal(t, cfg.MaxNumOutboundPeers, mc.MaxNumOutboundPeers)
+	require.NotNil(t, mc.RecvBudget)
+	require.Equal(t, int64(123), mc.RecvBudget.Limit())
+
+	cfg.RecvAssembleTimeout = 0
+	cfg.MaxPendingRecvBytes = 0
+	mc = MConnConfig(cfg)
+	require.Equal(t, time.Duration(0), mc.RecvAssembleTimeout)
+	require.Equal(t, int64(0), mc.RecvBudget.Limit())
+}

@@ -440,6 +440,15 @@ func createMConnection(
 		onPeerError(p, r)
 	}
 
+	config.RecvMsgLimit = func(chID byte) int {
+		reactor := reactorsByCh[chID]
+		limiter, ok := reactor.(RecvMsgLimiter)
+		if !ok || limiter == nil {
+			return 0
+		}
+		return limiter.MaxRecvMsgBytes(chID, p)
+	}
+
 	return cmtconn.NewMConnectionWithConfig(
 		conn,
 		chDescs,

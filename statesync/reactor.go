@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"sync/atomic"
 	"time"
 
 	abci "github.com/cometbft/cometbft/abci/types"
@@ -23,6 +24,9 @@ const (
 	ChunkChannel = byte(0x61)
 	// recentSnapshots is the number of recent snapshots to send and receive per peer.
 	recentSnapshots = 10
+
+	// Largest statesync message accepted while this node is not restoring a snapshot.
+	idleRecvMax = 1024
 )
 
 // Reactor handles state sync, both restoring snapshots for the local node and serving snapshots
@@ -40,7 +44,15 @@ type Reactor struct {
 	// snapshots and chunks into the sync.
 	mtx    cmtsync.RWMutex
 	syncer *syncer
+	// syncEndedAt is the wall-clock time (unix nanos) at which the last sync
+	// returned. Zero means no sync has ended on this node.
+	syncEndedAt atomic.Int64
 }
+
+// lateResponseGrace is how long after a sync ends a snapshot or chunk we asked
+// for may still arrive at full size. Receive ignores it, and its sender, which
+// is honest, stays connected. After that only requests fit.
+var lateResponseGrace = 60 * time.Second // not const so tests can override it
 
 // NewReactor creates a new state sync reactor.
 func NewReactor(
@@ -58,6 +70,27 @@ func NewReactor(
 	r.BaseReactor = *p2p.NewBaseReactor("StateSync", r)
 
 	return r
+}
+
+var _ p2p.RecvMsgLimiter = (*Reactor)(nil)
+
+// MaxRecvMsgBytes implements p2p.RecvMsgLimiter. Full size only while a sync is
+// in progress and for lateResponseGrace after it ends.
+func (r *Reactor) MaxRecvMsgBytes(chID byte, _ p2p.Peer) int {
+	if chID != SnapshotChannel && chID != ChunkChannel {
+		return 0
+	}
+	r.mtx.RLock()
+	syncing := r.syncer != nil
+	r.mtx.RUnlock()
+	if syncing {
+		return 0
+	}
+	endedAt := r.syncEndedAt.Load()
+	if endedAt != 0 && time.Since(time.Unix(0, endedAt)) <= lateResponseGrace {
+		return 0
+	}
+	return idleRecvMax
 }
 
 // GetChannels implements p2p.Reactor.
@@ -290,6 +323,7 @@ func (r *Reactor) Sync(stateProvider StateProvider, discoveryTime time.Duration)
 
 	r.mtx.Lock()
 	r.syncer = nil
+	r.syncEndedAt.Store(time.Now().UnixNano())
 	r.metrics.Syncing.Set(0)
 	r.mtx.Unlock()
 	return state, commit, err
