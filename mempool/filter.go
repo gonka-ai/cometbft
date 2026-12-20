@@ -12,17 +12,25 @@ import (
 const (
 	fieldMessageTxs = 1 // Message.sum: `Txs txs = 1`
 	fieldTxsEntry   = 1 // Txs: `repeated bytes txs = 1`
+
+	// maxTxsPerMsg is the most transactions the Reactor takes in one message.
+	// Its send side puts one transaction in a message. The AppReactor sends
+	// batches and is not held to this.
+	maxTxsPerMsg = 64
 )
 
 var (
 	errNoTransactions   = errors.New("mempool message contains no transactions")
 	errEmptyTransaction = errors.New("mempool batch contains an empty transaction")
+	errTooManyTxs       = errors.New("mempool message contains too many transactions")
+	errDuplicateTxs     = errors.New("mempool message repeats the txs field")
 )
 
 // batchTally accumulates what has been seen so far while scanning a batch.
 type batchTally struct {
 	count      int // number of transaction entries
 	totalBytes int // sum of their sizes
+	maxCount   int // most entries allowed; 0 is no limit
 }
 
 // filterMempoolMsgBytes enforces the filtering rules above against
@@ -43,9 +51,20 @@ type batchTally struct {
 //  4. Per-batch bound: the sum of all transaction sizes may not exceed
 //     max(maxTxBytes, maxBatchBytes).
 //  5. Non-empty message: the message must carry at least one transaction.
+//  6. One Txs field: the decoder keeps only the last one, so a message with two
+//     would be counted here as their sum and decoded as the second alone.
 func filterMempoolMsgBytes(msgBytes []byte, maxTxBytes, maxBatchBytes int) error {
+	return filterMempoolBatch(msgBytes, maxTxBytes, maxBatchBytes, 0)
+}
+
+// filterMempoolBatch is filterMempoolMsgBytes with one more rule:
+//
+//  7. Count bound: the message may not carry more than maxTxs transactions.
+//     A non-positive value disables the check.
+func filterMempoolBatch(msgBytes []byte, maxTxBytes, maxBatchBytes, maxTxs int) error {
 	batchBudget := max(maxTxBytes, maxBatchBytes)
-	var tally batchTally
+	tally := batchTally{maxCount: maxTxs}
+	seenTxs := false
 
 	msg := protowire.NewWireCursor(msgBytes)
 	for !msg.AtEnd() {
@@ -62,6 +81,10 @@ func filterMempoolMsgBytes(msgBytes []byte, maxTxBytes, maxBatchBytes int) error
 			}
 			continue
 		}
+		if seenTxs {
+			return errDuplicateTxs
+		}
+		seenTxs = true
 
 		txsBytes, err := msg.ReadLengthDelimited()
 		if err != nil {
@@ -119,6 +142,9 @@ func applyRules(tx []byte, maxTxBytes, batchBudget int, tally *batchTally) error
 	}
 
 	tally.count++
+	if tally.maxCount > 0 && tally.count > tally.maxCount {
+		return errTooManyTxs
+	}
 	tally.totalBytes += len(tx)
 
 	// The sum of all transaction sizes may not exceed the batch budget.

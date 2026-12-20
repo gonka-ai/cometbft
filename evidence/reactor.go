@@ -231,6 +231,9 @@ func evidenceListToProto(evis []types.Evidence) (*cmtproto.EvidenceList, error) 
 	return &epl, nil
 }
 
+// evidenceListFromProto converts and validates the list. EvidenceFromProto ends
+// in ValidateBasic for both kinds of evidence, so there is no second pass here:
+// it hashed the validator set of a light client attack evidence a second time.
 func evidenceListFromProto(m proto.Message) ([]types.Evidence, error) {
 	lm := m.(*cmtproto.EvidenceList)
 
@@ -238,15 +241,9 @@ func evidenceListFromProto(m proto.Message) ([]types.Evidence, error) {
 	for i := 0; i < len(lm.Evidence); i++ {
 		ev, err := types.EvidenceFromProto(&lm.Evidence[i])
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("invalid evidence (#%d): %w", i, err)
 		}
 		evis[i] = ev
-	}
-
-	for i, ev := range evis {
-		if err := ev.ValidateBasic(); err != nil {
-			return nil, fmt.Errorf("invalid evidence (#%d): %v", i, err)
-		}
 	}
 
 	return evis, nil

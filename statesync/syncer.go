@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	abci "github.com/cometbft/cometbft/abci/types"
@@ -59,10 +60,25 @@ type syncer struct {
 	tempDir       string
 	chunkFetchers int32
 	retryTimeout  time.Duration
+	// stopPeer disconnects a peer the app rejected. Set by the reactor; may be nil.
+	stopPeer func(p2p.Peer, error)
 
 	mtx    cmtsync.RWMutex
 	chunks *chunkQueue
+
+	// asked holds, per chunk index, the peers a request for it was sent to.
+	// A chunk is taken only from one of them. The record belongs to one
+	// snapshot, askedFor: a chunk message names a height and a format, and two
+	// snapshots can share both.
+	askedMtx cmtsync.Mutex
+	askedFor snapshotKey
+	asked    map[uint32][]p2p.ID
 }
+
+// maxAskedPeersPerChunk bounds the peers remembered for one chunk index. A chunk
+// is asked for again after a request timed out or the app discarded it. With a
+// ninth peer the oldest entry falls out, and a late answer from it is ignored.
+const maxAskedPeersPerChunk = 8
 
 // newSyncer creates a new syncer.
 func newSyncer(
@@ -92,6 +108,11 @@ func (s *syncer) AddChunk(chunk *chunk) (bool, error) {
 	defer s.mtx.RUnlock()
 	if s.chunks == nil {
 		return false, errors.New("no state sync in progress")
+	}
+	if chunk != nil && !s.chunkRequested(chunk.Index, chunk.Sender) {
+		s.logger.Debug("Ignoring chunk that was not requested from its sender", "height", chunk.Height,
+			"format", chunk.Format, "chunk", chunk.Index, "peer", chunk.Sender)
+		return false, nil
 	}
 	added, err := s.chunks.Add(chunk)
 	if err != nil {
@@ -249,6 +270,8 @@ func (s *syncer) Sync(snapshot *snapshot, chunks *chunkQueue) (sm.State, *types.
 		s.mtx.Unlock()
 		return sm.State{}, nil, errors.New("a state sync is already in progress")
 	}
+	// Before the queue is set: no chunk reaches it under the record of another snapshot.
+	s.trackRequests(snapshot.Key())
 	s.chunks = chunks
 	s.mtx.Unlock()
 	defer func() {
@@ -391,10 +414,15 @@ func (s *syncer) applyChunks(chunks *chunkQueue) error {
 		// Reject any senders as requested by the app
 		for _, sender := range resp.RejectSenders {
 			if sender != "" {
+				// RejectPeer drops the peer from the pool, so look it up first.
+				peer := s.snapshots.PeerByID(p2p.ID(sender))
 				s.snapshots.RejectPeer(p2p.ID(sender))
 				err := chunks.DiscardSender(p2p.ID(sender))
 				if err != nil {
 					return fmt.Errorf("failed to reject sender: %w", err)
+				}
+				if peer != nil && s.stopPeer != nil {
+					s.stopPeer(peer, errRejectSender)
 				}
 			}
 		}
@@ -476,6 +504,8 @@ func (s *syncer) requestChunk(snapshot *snapshot, chunk uint32) {
 	}
 	s.logger.Debug("Requesting snapshot chunk", "height", snapshot.Height,
 		"format", snapshot.Format, "chunk", chunk, "peer", peer.ID())
+	// Before the send: the answer must find the entry.
+	s.noteAsked(snapshot.Key(), chunk, peer.ID())
 	peer.Send(p2p.Envelope{
 		ChannelID: ChunkChannel,
 		Message: &ssproto.ChunkRequest{
@@ -484,6 +514,56 @@ func (s *syncer) requestChunk(snapshot *snapshot, chunk uint32) {
 			Index:  chunk,
 		},
 	})
+}
+
+// trackRequests starts the record of chunk requests for a snapshot. The record
+// of another snapshot is dropped, so that a peer asked for a chunk of that one
+// cannot supply a chunk of this one. A retry of the same snapshot keeps its
+// record: its chunk queue is kept too, and answers may still be on their way.
+func (s *syncer) trackRequests(key snapshotKey) {
+	s.askedMtx.Lock()
+	defer s.askedMtx.Unlock()
+	if key != s.askedFor {
+		s.askedFor = key
+		s.asked = nil
+	}
+}
+
+// noteAsked records that the chunk index of the snapshot was requested from the
+// peer. A request for a snapshot other than the tracked one is not recorded: it
+// comes from a fetcher of a sync that has ended.
+func (s *syncer) noteAsked(key snapshotKey, index uint32, id p2p.ID) {
+	if id == "" {
+		return
+	}
+	s.askedMtx.Lock()
+	defer s.askedMtx.Unlock()
+	if key != s.askedFor {
+		return
+	}
+	if s.asked == nil {
+		s.asked = make(map[uint32][]p2p.ID)
+	}
+	peers := s.asked[index]
+	if slices.Contains(peers, id) {
+		return
+	}
+	if len(peers) >= maxAskedPeersPerChunk {
+		peers = peers[1:]
+	}
+	s.asked[index] = append(peers, id)
+}
+
+// chunkRequested reports whether a chunk with this index may be taken from the
+// sender: the sender was asked for it, for the snapshot being restored, and the
+// app has not rejected the sender.
+func (s *syncer) chunkRequested(index uint32, sender p2p.ID) bool {
+	if sender == "" || s.snapshots.PeerRejected(sender) {
+		return false
+	}
+	s.askedMtx.Lock()
+	defer s.askedMtx.Unlock()
+	return slices.Contains(s.asked[index], sender)
 }
 
 // verifyApp verifies the sync, checking the app hash, last block height and app version

@@ -1,6 +1,7 @@
 package statesync
 
 import (
+	"bytes"
 	"errors"
 	"testing"
 	"time"
@@ -160,51 +161,61 @@ func TestSyncer_SyncAny(t *testing.T) {
 
 	chunkRequests := make(map[uint32]int)
 	chunkRequestsMtx := cmtsync.Mutex{}
-	onChunkRequest := func(args mock.Arguments) {
-		e, ok := args[0].(p2p.Envelope)
-		require.True(t, ok)
-		msg := e.Message.(*ssproto.ChunkRequest)
-		require.EqualValues(t, 1, msg.Height)
-		require.EqualValues(t, 1, msg.Format)
-		require.LessOrEqual(t, msg.Index, uint32(len(chunks)))
+	// A chunk is taken only from the peer it was requested from, so each peer
+	// answers under its own ID.
+	onChunkRequest := func(sender p2p.ID) func(mock.Arguments) {
+		return func(args mock.Arguments) {
+			e, ok := args[0].(p2p.Envelope)
+			require.True(t, ok)
+			msg := e.Message.(*ssproto.ChunkRequest)
+			require.EqualValues(t, 1, msg.Height)
+			require.EqualValues(t, 1, msg.Format)
+			require.LessOrEqual(t, msg.Index, uint32(len(chunks)))
 
-		added, err := syncer.AddChunk(chunks[msg.Index])
-		require.NoError(t, err)
-		assert.True(t, added)
+			c := *chunks[msg.Index]
+			c.Sender = sender
+			added, err := syncer.AddChunk(&c)
+			require.NoError(t, err)
+			assert.True(t, added)
 
-		chunkRequestsMtx.Lock()
-		chunkRequests[msg.Index]++
-		chunkRequestsMtx.Unlock()
+			chunkRequestsMtx.Lock()
+			chunkRequests[msg.Index]++
+			chunkRequestsMtx.Unlock()
+		}
 	}
 	peerA.On("Send", mock.MatchedBy(func(i any) bool {
 		e, ok := i.(p2p.Envelope)
 		return ok && e.ChannelID == ChunkChannel
-	})).Maybe().Run(onChunkRequest).Return(true)
+	})).Maybe().Run(onChunkRequest("a")).Return(true)
 	peerB.On("Send", mock.MatchedBy(func(i any) bool {
 		e, ok := i.(p2p.Envelope)
 		return ok && e.ChannelID == ChunkChannel
-	})).Maybe().Run(onChunkRequest).Return(true)
+	})).Maybe().Run(onChunkRequest("b")).Return(true)
+
+	// The request for a chunk goes to either peer, so the sender is a or b.
+	applyChunk := func(index uint32, chunk []byte) any {
+		return mock.MatchedBy(func(req *abci.RequestApplySnapshotChunk) bool {
+			return req.Index == index && bytes.Equal(req.Chunk, chunk) &&
+				(req.Sender == "a" || req.Sender == "b")
+		})
+	}
 
 	// The first time we're applying chunk 2 we tell it to retry the snapshot and discard chunk 1,
 	// which should cause it to keep the existing chunk 0 and 2, and restart restoration from
 	// beginning. We also wait for a little while, to exercise the retry logic in fetchChunks().
-	connSnapshot.On("ApplySnapshotChunk", mock.Anything, &abci.RequestApplySnapshotChunk{
-		Index: 2, Chunk: []byte{1, 1, 2},
-	}).Once().Run(func(args mock.Arguments) { time.Sleep(2 * time.Second) }).Return(
+	connSnapshot.On("ApplySnapshotChunk", mock.Anything, applyChunk(2, []byte{1, 1, 2})).
+		Once().Run(func(args mock.Arguments) { time.Sleep(2 * time.Second) }).Return(
 		&abci.ResponseApplySnapshotChunk{
 			Result:        abci.ResponseApplySnapshotChunk_RETRY_SNAPSHOT,
 			RefetchChunks: []uint32{1},
 		}, nil)
 
-	connSnapshot.On("ApplySnapshotChunk", mock.Anything, &abci.RequestApplySnapshotChunk{
-		Index: 0, Chunk: []byte{1, 1, 0},
-	}).Times(2).Return(&abci.ResponseApplySnapshotChunk{Result: abci.ResponseApplySnapshotChunk_ACCEPT}, nil)
-	connSnapshot.On("ApplySnapshotChunk", mock.Anything, &abci.RequestApplySnapshotChunk{
-		Index: 1, Chunk: []byte{1, 1, 1},
-	}).Times(2).Return(&abci.ResponseApplySnapshotChunk{Result: abci.ResponseApplySnapshotChunk_ACCEPT}, nil)
-	connSnapshot.On("ApplySnapshotChunk", mock.Anything, &abci.RequestApplySnapshotChunk{
-		Index: 2, Chunk: []byte{1, 1, 2},
-	}).Once().Return(&abci.ResponseApplySnapshotChunk{Result: abci.ResponseApplySnapshotChunk_ACCEPT}, nil)
+	connSnapshot.On("ApplySnapshotChunk", mock.Anything, applyChunk(0, []byte{1, 1, 0})).
+		Times(2).Return(&abci.ResponseApplySnapshotChunk{Result: abci.ResponseApplySnapshotChunk_ACCEPT}, nil)
+	connSnapshot.On("ApplySnapshotChunk", mock.Anything, applyChunk(1, []byte{1, 1, 1})).
+		Times(2).Return(&abci.ResponseApplySnapshotChunk{Result: abci.ResponseApplySnapshotChunk_ACCEPT}, nil)
+	connSnapshot.On("ApplySnapshotChunk", mock.Anything, applyChunk(2, []byte{1, 1, 2})).
+		Once().Return(&abci.ResponseApplySnapshotChunk{Result: abci.ResponseApplySnapshotChunk_ACCEPT}, nil)
 	connQuery.On("Info", mock.Anything, proxy.RequestInfo).Return(&abci.ResponseInfo{
 		AppVersion:       testAppVersion,
 		LastBlockHeight:  1,
@@ -552,6 +563,11 @@ func TestSyncer_applyChunks_RejectSenders(t *testing.T) {
 
 			cfg := config.DefaultStateSyncConfig()
 			syncer := newSyncer(*cfg, log.NewNopLogger(), connSnapshot, connQuery, stateProvider, "")
+			stopped := make(chan p2p.ID, 3)
+			syncer.stopPeer = func(peer p2p.Peer, err error) {
+				assert.ErrorIs(t, err, errRejectSender)
+				stopped <- peer.ID()
+			}
 
 			// Set up three peers across two snapshots, and ask for one of them to be banned.
 			// It should be banned from all snapshots.
@@ -615,6 +631,16 @@ func TestSyncer_applyChunks_RejectSenders(t *testing.T) {
 			}()
 
 			time.Sleep(50 * time.Millisecond)
+
+			// The rejected sender is disconnected, and nobody else is.
+			select {
+			case id := <-stopped:
+				assert.Equal(t, p2p.ID("b"), id)
+			case <-time.After(time.Second):
+				t.Fatal("rejected sender was not stopped")
+			}
+			assert.Empty(t, stopped)
+			assert.True(t, syncer.snapshots.PeerRejected("b"))
 
 			s1peers := syncer.snapshots.GetPeers(s1)
 			assert.Len(t, s1peers, 2)

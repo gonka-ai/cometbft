@@ -43,6 +43,7 @@ type Reactor struct {
 	// This will only be set when a state sync is in progress. It is used to feed received
 	// snapshots and chunks into the sync.
 	mtx    cmtsync.RWMutex
+	synced bool // a sync was started in this process; set once, guarded by mtx
 	syncer *syncer
 	// syncEndedAt is the wall-clock time (unix nanos) at which the last sync
 	// returned. Zero means no sync has ended on this node.
@@ -145,7 +146,12 @@ func (r *Reactor) Receive(e p2p.Envelope) {
 	err := validateMsg(e.Message, r.cfg.MaxSnapshotChunks)
 	if err != nil {
 		if errors.Is(err, ErrExceedsMaxSnapshotChunks) {
-			r.syncer.RejectPeer(e.Src)
+			// No syncer when this node is not syncing.
+			r.mtx.RLock()
+			if r.syncer != nil {
+				r.syncer.RejectPeer(e.Src)
+			}
+			r.mtx.RUnlock()
 		}
 		r.Logger.Error("Invalid message", "peer", e.Src, "msg", e.Message, "err", err)
 		r.Switch.StopPeerForError(e.Src, err)
@@ -205,6 +211,13 @@ func (r *Reactor) Receive(e p2p.Envelope) {
 	case ChunkChannel:
 		switch msg := e.Message.(type) {
 		case *ssproto.ChunkRequest:
+			// Skip the read when the peer's send queue is full: a peer that
+			// does not read its answers must not cost a chunk read each time.
+			if sc, ok := e.Src.(sendQueueChecker); ok && !sc.CanSend(ChunkChannel) {
+				r.Logger.Debug("Send queue full, drop chunk request", "height", msg.Height,
+					"format", msg.Format, "chunk", msg.Index, "peer", e.Src.ID())
+				return
+			}
 			r.Logger.Debug("Received chunk request", "height", msg.Height, "format", msg.Format,
 				"chunk", msg.Index, "peer", e.Src.ID())
 			resp, err := r.conn.LoadSnapshotChunk(context.TODO(), &abci.RequestLoadSnapshotChunk{
@@ -219,7 +232,8 @@ func (r *Reactor) Receive(e p2p.Envelope) {
 			}
 			r.Logger.Debug("Sending chunk", "height", msg.Height, "format", msg.Format,
 				"chunk", msg.Index, "peer", e.Src.ID())
-			e.Src.Send(p2p.Envelope{
+			// TrySend, so that a full queue never blocks this peer's receive routine.
+			queued := e.Src.TrySend(p2p.Envelope{
 				ChannelID: ChunkChannel,
 				Message: &ssproto.ChunkResponse{
 					Height:  msg.Height,
@@ -229,6 +243,10 @@ func (r *Reactor) Receive(e p2p.Envelope) {
 					Missing: resp.Chunk == nil,
 				},
 			})
+			if !queued {
+				r.Logger.Debug("Chunk not queued for sending", "height", msg.Height, "format", msg.Format,
+					"chunk", msg.Index, "peer", e.Src.ID())
+			}
 
 		case *ssproto.ChunkResponse:
 			r.mtx.RLock()
@@ -259,6 +277,12 @@ func (r *Reactor) Receive(e p2p.Envelope) {
 	default:
 		r.Logger.Error("Received message on invalid channel %x", e.ChannelID)
 	}
+}
+
+// sendQueueChecker is the optional CanSend of a peer. *p2p.peer has it, the
+// Peer interface does not. A peer without it is served as before.
+type sendQueueChecker interface {
+	CanSend(chID byte) bool
 }
 
 // recentSnapshots fetches the n most recent snapshots from the app
@@ -305,6 +329,12 @@ func (r *Reactor) Sync(stateProvider StateProvider, discoveryTime time.Duration)
 	}
 	r.metrics.Syncing.Set(1)
 	r.syncer = newSyncer(r.cfg, r.Logger, r.conn, r.connQuery, stateProvider, r.tempDir)
+	r.syncer.stopPeer = func(peer p2p.Peer, err error) {
+		if r.Switch != nil && peer != nil {
+			r.Switch.StopPeerForError(peer, err)
+		}
+	}
+	r.synced = true
 	r.mtx.Unlock()
 
 	hook := func() {

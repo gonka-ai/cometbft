@@ -159,3 +159,65 @@ func TestReactorFilterMsgBytes_ChannelGuard(t *testing.T) {
 	// Mempool channel with abusive payload: rejected.
 	assert.Error(t, r.FilterMsgBytes(MempoolChannel, nil, bad))
 }
+
+func oneByteTxs(n int) [][]byte {
+	txs := make([][]byte, n)
+	for i := range txs {
+		txs[i] = []byte{0x41}
+	}
+	return txs
+}
+
+func TestFilterMempoolBatch_TooManyTxs(t *testing.T) {
+	atCap := marshalTxsMsg(t, oneByteTxs(maxTxsPerMsg))
+	over := marshalTxsMsg(t, oneByteTxs(maxTxsPerMsg+1))
+
+	require.NoError(t, filterMempoolBatch(atCap, 1024, 1<<20, maxTxsPerMsg))
+	require.ErrorIs(t, filterMempoolBatch(over, 1024, 1<<20, maxTxsPerMsg), errTooManyTxs)
+
+	// No count limit without one.
+	require.NoError(t, filterMempoolBatch(over, 1024, 1<<20, 0))
+	require.NoError(t, filterMempoolMsgBytes(over, 1024, 1<<20))
+}
+
+// The Reactor sends one transaction per message and takes at most 64. The
+// AppReactor sends batches, so it keeps the byte budget as its only limit.
+func TestReactorFilterMsgBytes_CountCapIsForTheReactorOnly(t *testing.T) {
+	cfg := config.DefaultMempoolConfig()
+	one := marshalTxsMsg(t, oneByteTxs(1))
+	atCap := marshalTxsMsg(t, oneByteTxs(maxTxsPerMsg))
+	over := marshalTxsMsg(t, oneByteTxs(maxTxsPerMsg+1))
+	batch := marshalTxsMsg(t, oneByteTxs(5000))
+
+	memR := &Reactor{config: cfg}
+	require.NoError(t, memR.FilterMsgBytes(MempoolChannel, nil, one))
+	require.NoError(t, memR.FilterMsgBytes(MempoolChannel, nil, atCap))
+	require.ErrorIs(t, memR.FilterMsgBytes(MempoolChannel, nil, over), errTooManyTxs)
+	require.ErrorIs(t, memR.FilterMsgBytes(MempoolChannel, nil, batch), errTooManyTxs)
+
+	appR := &AppReactor{config: cfg}
+	require.NoError(t, appR.FilterMsgBytes(MempoolChannel, nil, over))
+	require.NoError(t, appR.FilterMsgBytes(MempoolChannel, nil, batch))
+}
+
+func TestFilterMempoolMsgBytes_DuplicateTxsField(t *testing.T) {
+	// A Txs field with one transaction, then an empty Txs field.
+	msgBytes := []byte{0x0a, 0x03, 0x0a, 0x01, 0x41, 0x0a, 0x00}
+
+	// The decoder keeps the second field: no transactions.
+	var msg protomem.Message
+	require.NoError(t, msg.Unmarshal(msgBytes))
+	require.Empty(t, msg.GetTxs().GetTxs())
+
+	// The filter counted one transaction over both fields and let it through.
+	require.ErrorIs(t, filterMempoolMsgBytes(msgBytes, 1024, 4096), errDuplicateTxs)
+
+	cfg := config.DefaultMempoolConfig()
+	require.ErrorIs(t, (&Reactor{config: cfg}).FilterMsgBytes(MempoolChannel, nil, msgBytes), errDuplicateTxs)
+	require.ErrorIs(t, (&AppReactor{config: cfg}).FilterMsgBytes(MempoolChannel, nil, msgBytes), errDuplicateTxs)
+
+	// Two Txs fields with a transaction each are refused as well: the decoder
+	// would drop the first.
+	two := []byte{0x0a, 0x03, 0x0a, 0x01, 0x41, 0x0a, 0x03, 0x0a, 0x01, 0x42}
+	require.ErrorIs(t, filterMempoolMsgBytes(two, 1024, 4096), errDuplicateTxs)
+}

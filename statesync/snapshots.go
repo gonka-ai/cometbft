@@ -208,6 +208,25 @@ func (p *snapshotPool) RejectFormat(format uint32) {
 	}
 }
 
+// PeerRejected reports whether the peer was rejected with RejectPeer.
+func (p *snapshotPool) PeerRejected(peerID p2p.ID) bool {
+	p.Lock()
+	defer p.Unlock()
+	return p.peerRejectlist[peerID]
+}
+
+// PeerByID returns the peer if the pool holds it for some snapshot, or nil.
+func (p *snapshotPool) PeerByID(peerID p2p.ID) p2p.Peer {
+	p.Lock()
+	defer p.Unlock()
+	for key := range p.peerIndex[peerID] {
+		if peer, ok := p.snapshotPeers[key][peerID]; ok {
+			return peer
+		}
+	}
+	return nil
+}
+
 // RejectPeer rejects a peer. It will never be used again.
 func (p *snapshotPool) RejectPeer(peerID p2p.ID) {
 	if peerID == "" {

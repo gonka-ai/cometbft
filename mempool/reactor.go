@@ -153,7 +153,7 @@ func (memR *Reactor) FilterMsgBytes(chID byte, _ p2p.Peer, msgBytes []byte) erro
 	if chID != MempoolChannel || len(msgBytes) == 0 {
 		return nil
 	}
-	return filterMempoolMsgBytes(msgBytes, memR.config.MaxTxBytes, memR.config.MaxBatchBytes)
+	return filterMempoolBatch(msgBytes, memR.config.MaxTxBytes, memR.config.MaxBatchBytes, maxTxsPerMsg)
 }
 
 // Receive implements Reactor.
@@ -169,7 +169,12 @@ func (memR *Reactor) Receive(e p2p.Envelope) {
 
 		protoTxs := msg.GetTxs()
 		if len(protoTxs) == 0 {
+			// The byte filter refuses a message that decodes to no transactions,
+			// so this peer got past it. No honest node sends an empty list.
 			memR.Logger.Error("received empty txs from peer", "src", e.Src)
+			if e.Src != nil {
+				memR.Switch.StopPeerForError(e.Src, errNoTransactions)
+			}
 			return
 		}
 		txInfo := TxInfo{SenderID: memR.ids.GetForPeer(e.Src)}
