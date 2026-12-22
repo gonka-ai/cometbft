@@ -297,14 +297,14 @@ func MedianTime(commit *types.Commit, validators *types.ValidatorSet) (time.Time
 	return cmttime.WeightedMedian(weightedTimes, totalVotingPower), nil
 }
 
-// MedianTimeLegacy computes the median time with the pre-fix rule: only commit votes count, as in
-// MedianTime, but the crossing is inclusive. Blocks proposed by unpatched nodes carry this time.
+// MedianTimeLegacy computes the median time with the pre-fix v0.38 rule: Nil votes count too and the
+// crossing is inclusive. v0.38.27 nodes accept blocks with this time, so replaying them must too.
 func MedianTimeLegacy(commit *types.Commit, validators *types.ValidatorSet) (time.Time, error) {
 	weightedTimes := make([]*cmttime.WeightedTime, len(commit.Signatures))
 	totalVotingPower := int64(0)
 
 	for i, commitSig := range commit.Signatures {
-		if commitSig.BlockIDFlag != types.BlockIDFlagCommit {
+		if commitSig.BlockIDFlag == types.BlockIDFlagAbsent {
 			continue
 		}
 		_, validator := validators.GetByAddress(commitSig.ValidatorAddress)

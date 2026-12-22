@@ -657,6 +657,29 @@ func TestValidateBlockTimePreFixMedian(t *testing.T) {
 		require.ErrorContains(t, blockExec.ValidateBlock(state, otherBlock), "invalid block time")
 	})
 
+	// v0.38 counts Nil precommits in the pre-fix median.
+	t.Run("block time matches the v0.38 median with a nil precommit", func(t *testing.T) {
+		base := state.LastBlockTime.Add(time.Second)
+		commit := makeCommitWithTimes(t, state, privVals, []time.Time{
+			base, base.Add(2 * time.Millisecond), base.Add(3 * time.Millisecond), base,
+		})
+		_, val := state.LastValidators.GetByIndex(3)
+		nilVote, err := types.MakeVote(privVals[val.Address.String()], chainID, 3,
+			state.LastBlockHeight, 0, cmtproto.PrecommitType, types.BlockID{}, base.Add(time.Millisecond))
+		require.NoError(t, err)
+		commit.Signatures[3] = nilVote.CommitSig()
+
+		medianTime, err := sm.MedianTime(commit, state.LastValidators)
+		require.NoError(t, err)
+		v038Time := base.Add(time.Millisecond)
+		require.NotEqual(t, v038Time, medianTime)
+
+		block, err := makeBlock(state, 3, commit)
+		require.NoError(t, err)
+		block.Time = v038Time
+		require.NoError(t, blockExec.ValidateBlock(state, block))
+	})
+
 	// The pre-fix median can select an old signed timestamp. Accepting the pre-fix
 	// median must not let such a time through: the block is rejected because its time
 	// does not advance, and the new median still gives a valid block.
