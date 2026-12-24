@@ -16,6 +16,10 @@
   before the upgrade, and follow unpatched proposers during a rolling upgrade
   ([GHSA-xhmq-g59g-c4cv](https://github.com/cometbft/cometbft/security/advisories/GHSA-xhmq-g59g-c4cv))
 
+- `[consensus]` prevote nil for a proposal block whose bytes are not our own
+  encoding of it, so that one proposer cannot commit a block that no node can
+  block sync past
+
 ### IMPROVEMENTS
 
 ### FEATURES

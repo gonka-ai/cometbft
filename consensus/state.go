@@ -1406,6 +1406,18 @@ func (cs *State) defaultDoPrevote(height int64, round int32) {
 		return
 	}
 
+	// Block sync rebuilds the part set from the decoded block, so it could not verify a block
+	// whose bytes differ from our encoding, e.g. one with an unknown protobuf field.
+	if !cs.proposalHasPOL(round) {
+		blockParts, err := cs.ProposalBlock.MakePartSet(types.BlockPartSizeBytes)
+		if err != nil || !cs.ProposalBlockParts.HasHeader(blockParts.Header()) {
+			logger.Error("prevote step: proposal block parts are not the canonical encoding of the block; prevoting nil",
+				"err", err)
+			cs.signAddVote(cmtproto.PrevoteType, nil, types.PartSetHeader{}, nil)
+			return
+		}
+	}
+
 	/*
 		Before prevoting on the block received from the proposer for the current round and height,
 		we request the Application, via `ProcessProposal` ABCI call, to confirm that the block is
@@ -1437,6 +1449,16 @@ func (cs *State) defaultDoPrevote(height int64, round int32) {
 	// and the proposal block parts are validated as they are received (against the merkle hash in the proposal)
 	logger.Debug("prevote step: ProposalBlock is valid")
 	cs.signAddVote(cmtproto.PrevoteType, cs.ProposalBlock.Hash(), cs.ProposalBlockParts.Header(), nil)
+}
+
+// proposalHasPOL reports whether +2/3 prevoted the proposed block in an earlier round.
+// Others may be locked on such a block, and prevoting nil for it could stall the height.
+func (cs *State) proposalHasPOL(round int32) bool {
+	if cs.Proposal == nil || cs.Proposal.POLRound < 0 || cs.Proposal.POLRound >= round {
+		return false
+	}
+	blockID, ok := cs.Votes.Prevotes(cs.Proposal.POLRound).TwoThirdsMajority()
+	return ok && blockID.Equals(cs.Proposal.BlockID)
 }
 
 // Enter: any +2/3 prevotes at next round.
