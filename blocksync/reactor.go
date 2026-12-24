@@ -268,6 +268,7 @@ func (r *Reactor) Enable(state sm.State) error {
 	r.voteExtensionsEnableHeight.Store(state.ConsensusParams.ABCI.VoteExtensionsEnableHeight)
 	r.pool.mtx.Lock()
 	r.pool.height = state.LastBlockHeight + 1
+	r.pool.startHeight = r.pool.height
 	r.pool.updateMaxPeerHeight()
 	r.pool.mtx.Unlock()
 
@@ -732,7 +733,7 @@ FOR_LOOP:
 				continue FOR_LOOP
 			}
 
-			r.pool.PopRequest()
+			r.pool.PopRequest(first.Time)
 
 			// TODO: batch saves so we don't persist to disk every block
 			if extensionsEnabled {
