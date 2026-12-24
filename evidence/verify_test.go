@@ -637,3 +637,37 @@ func orderPrivValsByValSet(
 	}
 	return output
 }
+
+// fastLoaderStore is a state store that implements LoadValidatorsFast. A call
+// to LoadValidators on its embedded mock fails the test.
+type fastLoaderStore struct {
+	sm.Store
+	valSet *types.ValidatorSet
+}
+
+func (s fastLoaderStore) LoadValidatorsFast(int64) (*types.ValidatorSet, error) {
+	return s.valSet, nil
+}
+
+// Replaying proposer priorities for every piece would make a block full of
+// evidence slow to validate.
+func TestCheckEvidenceSkipsPriorityReplay(t *testing.T) {
+	val := types.NewMockPV()
+	ev, err := types.NewMockDuplicateVoteEvidenceWithValidator(10, defaultEvidenceTime, val, evidenceChainID)
+	require.NoError(t, err)
+
+	mockStore := smmocks.NewStore(t)
+	mockStore.On("Load").Return(sm.State{
+		ChainID:         evidenceChainID,
+		LastBlockTime:   defaultEvidenceTime.Add(1 * time.Minute),
+		LastBlockHeight: 11,
+		ConsensusParams: *types.DefaultConsensusParams(),
+	}, nil)
+	valSet := types.NewValidatorSet([]*types.Validator{val.ExtractIntoValidator(ev.ValidatorPower)})
+	blockStore := &mocks.BlockStore{}
+	blockStore.On("LoadBlockMeta", int64(10)).Return(&types.BlockMeta{Header: types.Header{Time: defaultEvidenceTime}})
+
+	pool, err := evidence.NewPool(dbm.NewMemDB(), fastLoaderStore{Store: mockStore, valSet: valSet}, blockStore)
+	require.NoError(t, err)
+	require.NoError(t, pool.CheckEvidence(types.EvidenceList{ev}))
+}

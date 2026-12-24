@@ -480,7 +480,7 @@ func (evpool *Pool) processConsensusBuffer(state sm.State) {
 
 		case voteSet.VoteA.Height < state.LastBlockHeight:
 			var valSet *types.ValidatorSet
-			valSet, err = evpool.stateDB.LoadValidators(voteSet.VoteA.Height)
+			valSet, err = evpool.loadValidators(voteSet.VoteA.Height)
 			if err != nil {
 				evpool.logger.Error("failed to load validator set for conflicting votes", "height",
 					voteSet.VoteA.Height, "err", err,

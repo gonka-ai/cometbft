@@ -48,7 +48,7 @@ func (evpool *Pool) verify(evidence types.Evidence) error {
 	// apply the evidence-specific verification logic
 	switch ev := evidence.(type) {
 	case *types.DuplicateVoteEvidence:
-		valSet, err := evpool.stateDB.LoadValidators(evidence.Height())
+		valSet, err := evpool.loadValidators(evidence.Height())
 		if err != nil {
 			return err
 		}
@@ -59,7 +59,7 @@ func (evpool *Pool) verify(evidence types.Evidence) error {
 		if err != nil {
 			return err
 		}
-		commonVals, err := evpool.stateDB.LoadValidators(evidence.Height())
+		commonVals, err := evpool.loadValidators(evidence.Height())
 		if err != nil {
 			return err
 		}
@@ -95,6 +95,21 @@ func (evpool *Pool) verify(evidence types.Evidence) error {
 	default:
 		return fmt.Errorf("unrecognized evidence type: %T", evidence)
 	}
+}
+
+// fastValidatorLoader is implemented by state stores that can return a
+// ValidatorSet without replaying proposer priorities (see state/store.go).
+type fastValidatorLoader interface {
+	LoadValidatorsFast(int64) (*types.ValidatorSet, error)
+}
+
+// loadValidators returns the validator set at height for checking evidence,
+// which reads keys and voting powers but not proposer priorities.
+func (evpool *Pool) loadValidators(height int64) (*types.ValidatorSet, error) {
+	if fast, ok := evpool.stateDB.(fastValidatorLoader); ok {
+		return fast.LoadValidatorsFast(height)
+	}
+	return evpool.stateDB.LoadValidators(height)
 }
 
 // VerifyLightClientAttack verifies LightClientAttackEvidence against the state of the full node. This involves
